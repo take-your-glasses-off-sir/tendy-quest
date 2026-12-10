@@ -56,7 +56,7 @@ const CREW_SPACING: i32 = 44;
 
 /// The crew walks down for this long under the first line, then stops (feet planted over
 /// `SETTLE_SECS`) and the scene holds still with only the lantern flickering.
-const WALK_SECS: f32 = 15.0;
+const WALK_SECS: f32 = 6.0;
 const SETTLE_SECS: f32 = 0.3;
 
 /// Typewriter speed (characters per second) and fade-out before the Casino.
@@ -65,10 +65,19 @@ const FADE_SECS: f32 = 1.4;
 
 /// Nate's pick-up: crouch, reach down to the ooze, stand, raise the green hand to look at it.
 const PICKUP_SECS: f32 = 2.2;
+/// The portal behind Stan: swirls open (to ~1.6 s), goes black from the centre out (2.0-3.2 s),
+/// and its green rim fades to a dark edge (by ~4.2 s). The doorway then stays open.
+const PORTAL_SECS: f32 = 4.5;
+/// Portal doorway size in canvas pixels (an arch: half-width and full height).
+const PORTAL_HW: f32 = 18.0;
+const PORTAL_HEIGHT: f32 = 72.0;
 /// Speech bubble, as fractions of the pixel screen's height (its tail is drawn in the canvas
 /// from the bubble's bottom edge down to the speaker).
 const BUBBLE_TOP: f32 = 0.05;
 const BUBBLE_H: f32 = 0.22;
+/// Bubble fill and soft edge (sRGB bytes, shared by the UI bubble and its canvas-drawn tail).
+const BUBBLE_FILL: [u8; 3] = [30, 62, 150];
+const BUBBLE_EDGE: [u8; 3] = [150, 195, 255];
 
 /// One step of the scene, played in order.
 #[derive(Clone, Copy)]
@@ -79,13 +88,16 @@ enum Beat {
     NateSays(&'static str, f32),
     /// Nate crouches, touches the ooze on the step and stands up looking at his green hand.
     NatePickup,
+    /// A swirling green portal opens in the rock behind Stan, then goes black: an open doorway.
+    StanPortal,
 }
 
-const BEATS: [Beat; 5] = [
+const BEATS: [Beat; 6] = [
     Beat::Narrate("The steps twist down and down, deeper than any pub cellar has a right to go...", WALK_SECS),
     Beat::NateSays("Wait.....WHY IS THIS ALL STICKY?!", 3.0),
     Beat::NatePickup,
     Beat::NateSays("Hmm....As I suspected, it's secret ooze...but from where?!", 4.0),
+    Beat::StanPortal,
     Beat::Narrate(
         "Ancient gold brick weeps with moss. While the hooded figure has somehow escaped your grasp, far below the faint jingle of slot machines and old jazz eases your mind.",
         8.0,
@@ -517,6 +529,10 @@ struct Frame8 {
     nate_head: (i32, i32),
     /// Draw the speech bubble's tail down to `nate_head`.
     bubble_tail: bool,
+    /// Stan's centre x and the step top under him (the portal stands on that step behind him).
+    stan_feet: (i32, i32),
+    /// Seconds since the portal began opening (`None` before it).
+    portal: Option<f32>,
 }
 
 /// The unlit pixels, plus which of them belong to the crew (lit separately so they stand out).
@@ -803,6 +819,8 @@ fn compose(cv: &mut Canvas, t: f32, settle: f32, nate_pickup: Option<f32>) -> Fr
     // spacing is a little wider than a step, so each lands a beat after the one in front.
     let mut stan = (0, 0);
     let mut nate_head = (0, 0);
+    // Overwritten by each walker; Stan is last
+    let mut stan_feet = (0, 0);
     for (n, w) in CREW.iter().enumerate() {
         let cx = step_center_x(STAN_STEP) - (CREW.len() - 1 - n) as i32 * CREW_SPACING;
         let along = cx - X0 + ox;
@@ -832,6 +850,7 @@ fn compose(cv: &mut Canvas, t: f32, settle: f32, nate_pickup: Option<f32>) -> Fr
             // Head top without any crouch, so the bubble tail stays put
             nate_head = (cx, feet - NATE.len() as i32 * PX);
         }
+        stan_feet = (cx, feet);
     }
 
     // Arm held out to the lantern hanging at Stan's side (Stan is drawn last)
@@ -841,7 +860,7 @@ fn compose(cv: &mut Canvas, t: f32, settle: f32, nate_pickup: Option<f32>) -> Fr
     }
     let lantern_origin = (stan_left + 15 * PX, stan_top + 15 * PX);
     let light = (lantern_origin.0 as f32 + 2.5 * PX as f32, lantern_origin.1 as f32 + 4.0 * PX as f32);
-    Frame8 { lantern_origin, light, nate_head, bubble_tail: false }
+    Frame8 { lantern_origin, light, nate_head, bubble_tail: false, stan_feet, portal: None }
 }
 
 /// Lights the composed frame with the flickering lantern (smooth falloff plus a warm halo) and
@@ -850,6 +869,11 @@ fn render_frame(cv: &Canvas, frame: &Frame8, t: f32, out: &mut [u8]) {
     let flicker = 1.0 + (t * 11.0).sin() * 0.05 + (t * 23.7).sin() * 0.035 + (t * 5.3).sin() * 0.04;
     let radius = 236.0 * (0.97 + 0.03 * flicker);
     let (lx, ly) = frame.light;
+    // Green light thrown by the swirling portal (fades as it goes black)
+    let portal_centre = (frame.stan_feet.0 as f32, frame.stan_feet.1 as f32 - PORTAL_HEIGHT / 2.0);
+    let portal_glow = frame
+        .portal
+        .map_or(0.0, |e| smoothstep(0.0, 1.2, e) * (1.0 - smoothstep(2.2, 3.4, e)));
     for y in 0..H {
         for x in 0..W {
             let dx = x as f32 - lx;
@@ -862,16 +886,26 @@ fn render_frame(cv: &Canvas, frame: &Frame8, t: f32, out: &mut [u8]) {
                 0.30 + 1.15 * fall * flicker
             };
             let glow = fall.powi(3) * flicker;
+            let green = if portal_glow > 0.0 {
+                let (gx, gy) = (x as f32 - portal_centre.0, (y as f32 - portal_centre.1) * 0.7);
+                (1.0 - (gx * gx + gy * gy).sqrt() / 95.0).clamp(0.0, 1.0).powi(2) * portal_glow
+            } else {
+                0.0
+            };
             let base = cv.base[y * W + x];
             let warm = [1.0, 0.86 + 0.14 * (1.0 - fall), 0.62 + 0.38 * (1.0 - fall)];
             let i = (y * W + x) * 4;
             for ch in 0..3 {
                 let halo = [0.28, 0.17, 0.05][ch] * glow;
-                let v = (base[ch] * lit * warm[ch] + halo).clamp(0.0, 1.0);
+                let spill = [0.06, 0.40, 0.12][ch] * green;
+                let v = (base[ch] * lit * warm[ch] + halo + spill).clamp(0.0, 1.0);
                 out[i + ch] = (v * 255.0) as u8;
             }
             out[i + 3] = 255;
         }
+    }
+    if let Some(e) = frame.portal {
+        draw_portal(cv, frame.stan_feet, e, out);
     }
     // Lantern itself: glowing glass and a flame that flickers between hot white and amber
     let hot = (t * 17.0).sin() > 0.0;
@@ -910,33 +944,96 @@ fn render_frame(cv: &Canvas, frame: &Frame8, t: f32, out: &mut [u8]) {
     }
 }
 
-/// Speech bubble tail: a white wedge with a 2px black outline, from just inside the bubble's
-/// bottom edge (the bubble covers its top) down to a point a little above the speaker's head.
+/// Is (u, v) inside the doorway arch? `u` runs -1..1 across, `v` -1 (top) to 1 (bottom); the
+/// top is a half circle as wide as the door.
+fn in_arch(u: f32, v: f32) -> bool {
+    let r = PORTAL_HW / (PORTAL_HEIGHT / 2.0);
+    let top = -1.0 + r;
+    u.abs() <= 1.0 && v <= 1.0 && (v >= top || u * u + ((v - top) / r).powi(2) <= 1.0)
+}
+
+/// The portal in the wall behind Stan, `e` seconds after it began: a green swirl grows from the
+/// centre to the full arch, then black spreads out from the middle until only a dark rim is left
+/// around an open doorway. Drawn after lighting (it glows) and never over the crew, so Stan
+/// stays in front of it.
+fn draw_portal(cv: &Canvas, stan_feet: (i32, i32), e: f32, out: &mut [u8]) {
+    let (cx, base) = (stan_feet.0 as f32, stan_feet.1 as f32);
+    let cy = base - PORTAL_HEIGHT / 2.0;
+    let half_h = PORTAL_HEIGHT / 2.0;
+    let grow = 0.08 + 0.92 * smoothstep(0.0, 1.6, e);
+    let dark = smoothstep(2.0, 3.2, e);
+    let rim_fade = smoothstep(3.0, 4.2, e);
+    let x0 = (cx - PORTAL_HW - 1.0).floor() as i32;
+    let x1 = (cx + PORTAL_HW + 1.0).ceil() as i32;
+    let y0 = (base - PORTAL_HEIGHT - 1.0).floor() as i32;
+    for y in y0.max(0)..(base as i32).min(H as i32) {
+        for x in x0.max(0)..x1.min(W as i32) {
+            let i = y as usize * W + x as usize;
+            if cv.crew[i] {
+                continue;
+            }
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let (u, v) = (dx / (PORTAL_HW * grow), dy / (half_h * grow));
+            if !in_arch(u, v) {
+                continue;
+            }
+            let rim = !in_arch(u / 0.86, v / 0.86);
+            let c: [f32; 3] = if rim {
+                let hot = [0.75, 1.0, 0.55];
+                let cold = [0.03, 0.09, 0.04];
+                std::array::from_fn(|k| hot[k] + (cold[k] - hot[k]) * rim_fade)
+            } else if dark > 0.0 && in_arch(u / dark, v / dark) {
+                [0.0, 0.0, 0.0]
+            } else {
+                // Three-armed spiral, spinning, in four flat bands of green
+                let (sx, sy) = (dx, dy * 0.5);
+                let r = (sx * sx + sy * sy).sqrt();
+                let a = sy.atan2(sx);
+                let s = (a * 3.0 + r * 0.35 - e * 7.0).sin() * 0.5 + 0.5;
+                let band = (s * 4.0).floor().min(3.0) / 3.0;
+                let core = (1.0 - r / 14.0).max(0.0) * 0.5;
+                let lo = [0.02, 0.22, 0.06];
+                let hi = [0.42, 1.0, 0.32];
+                std::array::from_fn(|k| (lo[k] + (hi[k] - lo[k]) * band + core).min(1.0))
+            };
+            let o = i * 4;
+            for k in 0..3 {
+                out[o + k] = (c[k] * 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Speech bubble tail: a curved, tapering wedge in the bubble's blue with a 1px soft edge, from
+/// just inside the bubble's bottom edge (the bubble covers its top) down to a point a little
+/// above the speaker's head.
 fn draw_bubble_tail(head: (i32, i32), out: &mut [u8]) {
-    let (ax, ay) = (head.0, head.1 - 6);
-    let by = (H as f32 * (BUBBLE_TOP + BUBBLE_H)).round() as i32 - 4;
-    let bx = ax - 12;
+    let (ax, ay) = (head.0 as f32, (head.1 - 6) as f32);
+    let by = (H as f32 * (BUBBLE_TOP + BUBBLE_H)).round() - 5.0;
+    let bx = ax - 16.0;
     if ay <= by {
         return;
     }
-    let mut px = |x: i32, y: i32, v: u8| {
+    let mut px = |x: i32, y: i32, c: [u8; 3]| {
         if x >= 0 && y >= 0 && (x as usize) < W && (y as usize) < H {
             let i = (y as usize * W + x as usize) * 4;
-            out[i..i + 3].fill(v);
+            out[i..i + 3].copy_from_slice(&c);
         }
     };
-    for y in by..=ay {
-        let f = (y - by) as f32 / (ay - by) as f32;
-        let cx = bx as f32 + (ax - bx) as f32 * f;
-        let half = 9.0 * (1.0 - f);
+    for y in by as i32..=ay as i32 {
+        let f = (y as f32 - by) / (ay - by);
+        // Bends gently: leaves the bubble leaning left, then swings in to point straight down
+        let ctrl = bx + 2.0;
+        let cx = (1.0 - f) * (1.0 - f) * bx + 2.0 * (1.0 - f) * f * ctrl + f * f * ax;
+        let half = 10.0 * (1.0 - f).powf(1.3);
         let (x0, x1) = ((cx - half).round() as i32, (cx + half).round() as i32);
-        for x in x0 - 2..=x1 + 2 {
-            px(x, y, if x < x0 || x > x1 { 20 } else { 250 });
+        px(x0 - 1, y, BUBBLE_EDGE);
+        px(x1 + 1, y, BUBBLE_EDGE);
+        for x in x0..=x1 {
+            px(x, y, BUBBLE_FILL);
         }
     }
-    for x in ax - 2..=ax + 2 {
-        px(x, ay + 1, 20);
-    }
+    px(ax.round() as i32, ay as i32 + 1, BUBBLE_EDGE);
 }
 
 #[derive(Resource, Default)]
@@ -952,6 +1049,8 @@ pub struct SpiralIntroState {
     beat_t: f32,
     /// Scene time when Nate's pick-up began.
     pickup_at: Option<f32>,
+    /// Scene time when the portal behind Stan began opening.
+    portal_at: Option<f32>,
     typed: f32,
     blip_cd: f32,
     fading: Option<f32>,
@@ -1020,6 +1119,7 @@ fn start_spiral_intro(
     spiral.beat_started = false;
     spiral.beat_t = 0.0;
     spiral.pickup_at = None;
+    spiral.portal_at = None;
     spiral.typed = 0.0;
     spiral.fading = None;
     stop_voice();
@@ -1078,15 +1178,23 @@ fn start_spiral_intro(
                             right: Val::Percent(8.0),
                             top: Val::Percent(BUBBLE_TOP * 100.0),
                             height: Val::Percent(BUBBLE_H * 100.0),
-                            padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)),
-                            border: UiRect::all(Val::Px(4.0)),
+                            padding: UiRect::axes(Val::Percent(7.0), Val::Px(10.0)),
+                            border: UiRect::all(Val::Px(3.0)),
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
                             ..default()
                         },
-                        BackgroundColor(Color::srgb_u8(250, 250, 250)),
-                        BorderColor(Color::srgb_u8(20, 20, 20)),
-                        BorderRadius::all(Val::Px(14.0)),
+                        BackgroundColor(Color::srgb_u8(BUBBLE_FILL[0], BUBBLE_FILL[1], BUBBLE_FILL[2])),
+                        BorderColor(Color::srgb_u8(BUBBLE_EDGE[0], BUBBLE_EDGE[1], BUBBLE_EDGE[2])),
+                        // Fully rounded ends: a soft pill rather than a box
+                        BorderRadius::all(Val::Percent(50.0)),
+                        BoxShadow {
+                            color: Color::srgba(0.0, 0.0, 0.0, 0.45),
+                            x_offset: Val::Px(0.0),
+                            y_offset: Val::Px(6.0),
+                            spread_radius: Val::Px(0.0),
+                            blur_radius: Val::Px(14.0),
+                        },
                         Visibility::Hidden,
                     ))
                     .with_children(|b| {
@@ -1094,7 +1202,7 @@ fn start_spiral_intro(
                             SpiralText::BubbleBody,
                             Text::new(""),
                             TextFont { font_size: 20.0, ..default() },
-                            TextColor(Color::srgb(0.08, 0.06, 0.10)),
+                            TextColor(Color::WHITE),
                             TextLayout::new_with_justify(JustifyText::Center),
                         ));
                     });
@@ -1181,7 +1289,7 @@ fn update_spiral_intro(
         let shown = match beat {
             Beat::Narrate(..) => Some(SpiralBox::Narrator),
             Beat::NateSays(..) => Some(SpiralBox::Bubble),
-            Beat::NatePickup => None,
+            Beat::NatePickup | Beat::StanPortal => None,
         };
         for (mut vis, b) in &mut boxes {
             *vis = if shown == Some(*b) { Visibility::Inherited } else { Visibility::Hidden };
@@ -1193,6 +1301,10 @@ fn update_spiral_intro(
             Beat::Narrate(line, _) => speak_voice(line, "narrator"),
             Beat::NateSays(line, _) => speak_voice(line, "nate"),
             Beat::NatePickup => spiral.pickup_at = Some(t),
+            Beat::StanPortal => {
+                spiral.portal_at = Some(t);
+                play_sfx("portal_warp");
+            }
         }
     }
     spiral.beat_t += dt;
@@ -1204,6 +1316,7 @@ fn update_spiral_intro(
             let pickup = spiral.pickup_at.map(|p| t - p);
             let mut frame = compose(&mut canvas.0, t.min(WALK_SECS), settle, pickup);
             frame.bubble_tail = matches!(beat, Beat::NateSays(..)) && spiral.fading.is_none();
+            frame.portal = spiral.portal_at.map(|p| t - p);
             render_frame(&canvas.0, &frame, t, &mut img.data);
         }
     }
@@ -1238,6 +1351,7 @@ fn update_spiral_intro(
                 && (!is_voice_speaking() || spiral.beat_t >= 18.0)
         }
         Beat::NatePickup => spiral.beat_t >= PICKUP_SECS,
+        Beat::StanPortal => spiral.beat_t >= PORTAL_SECS,
     };
     if spiral.fading.is_none() && done {
         if spiral.beat + 1 < BEATS.len() {
