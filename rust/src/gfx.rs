@@ -773,6 +773,8 @@ fn scene_kind(state: GameState, stats: &PlayerStats) -> SceneKind {
         // of `SceneKind::City`'s dusk sunset dome). Gameplay impact: visual lighting/sky only.
         | GameState::ChillaryCutscene
         | GameState::PubPortalCutscene
+        // The sewers are a full-screen pixel image over the 3D scene, like the stairwell
+        | GameState::SewerPlay
         | GameState::StanCrashoutCutscene
         | GameState::HouseCraftCutscene
         | GameState::BlackHoleCutscene

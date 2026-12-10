@@ -4207,7 +4207,7 @@
       font-size: 0.83rem;
     }
   </style>
-<link rel="modulepreload" href="./tendy-quest-fd0cb3feff3b052b.js" crossorigin="anonymous" integrity="sha384-dc2bM57ELBGVBDyvbFUkCX6PiyasL1wj2oKSPOenFK1I3q0eL2q2j/Kr9/CXGwEs"><link rel="modulepreload" href="./snippets/tendy-quest-c026b4135f450439/inline0.js" crossorigin="anonymous" integrity="sha384-CogAU8z8AW1DByI1NNte7ZVW3l/E/hji6RPeeUGBI5oZVqpOj4ZjWta7UlqqlVHC"><link rel="preload" href="./tendy-quest-244dd621713c9866_bg.wasm" crossorigin="anonymous" integrity="sha384-QFD0YrtlpfIXPbVNTBqPizMjdZltX77ANDKoxXj1Vae8vsakWYxw3QNbZoT2Y7Tr" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="./tendy-quest-930ddd6aeec3c459.js" crossorigin="anonymous" integrity="sha384-GziPp10vIHvJTdAo2fJMyoFFOrarKgXgpS69lG6nTcaer0ZfJEjx1KY/T1W0eIy4"><link rel="modulepreload" href="./snippets/tendy-quest-c026b4135f450439/inline0.js" crossorigin="anonymous" integrity="sha384-CogAU8z8AW1DByI1NNte7ZVW3l/E/hji6RPeeUGBI5oZVqpOj4ZjWta7UlqqlVHC"><link rel="preload" href="./tendy-quest-5be96d1cdef089dc_bg.wasm" crossorigin="anonymous" integrity="sha384-f+y2QTVMOih7HQOzzB5UoMC/bJZq21cnFonGhm2pvBIa2LdInkD1SxSQo54KOrd9" as="fetch" type="application/wasm"></head>
 <body>
   <div id="loading">
     <h1>TENDY QUEST</h1>
@@ -4907,6 +4907,7 @@
         if (s.includes("lexie_battle=1")) return 21;
         if (s.includes("club_broke=1")) return 24;
         if (s.includes("club=1")) return 23;
+        if (s.includes("sewer=1")) return 26;
         return 0;
       })();
       const debugKeysEnabled = /[?&]debug=1(?:&|$)/.test(window.location.search);
@@ -8946,9 +8947,9 @@
   </script>
 
 <script type="module">
-import init, * as bindings from './tendy-quest-fd0cb3feff3b052b.js';
+import init, * as bindings from './tendy-quest-930ddd6aeec3c459.js';
 
-const wasm = await init({ module_or_path: './tendy-quest-244dd621713c9866_bg.wasm' });
+const wasm = await init({ module_or_path: './tendy-quest-5be96d1cdef089dc_bg.wasm' });
 
 
 window.wasmBindings = bindings;

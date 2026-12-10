@@ -1384,6 +1384,8 @@ pub fn check_url_test_mode(
             stats.casino_intro_pending = true;
             next_state.set_from_black(GameState::CasinoPlay);
         }
+        // `?sewer=1`: QA/dev direct-preview link for the Cedar Rapids sewers test room.
+        26 => next_state.set_from_black(GameState::SewerPlay),
         _ => {}
     }
 }

@@ -1,4 +1,4 @@
-//! 8-bit stairwell intro to the Casino (B route of the Pub 217 portal cutscene).
+//! 16-bit spiral stairwell down to the sewers (B route of the Pub 217 portal cutscene).
 //!
 //! After the crew follows the cloaked sage behind the bar and down the steps, the screen cuts to
 //! a flat, side-on pixel-art scene: Stan (holding a lantern), TJ, Nate, Glenn and Derek standing in a
@@ -11,7 +11,7 @@
 //! After `WALK_SECS` they stop and the `BEATS` play: Nate finds secret ooze on the step, a portal
 //! opens in the rock behind Stan and goes black, and ooze tentacles drag Stan into it. Lines type
 //! out in a blue dialogue window along the top and wait for Space (or a click/tap). A chiptune
-//! score plays over it all, then it fades into the Casino.
+//! score plays over it all, then it fades into the sewers (`sewer.rs`).
 //!
 //! Runs inside `GameState::PubPortalCutscene`: `pub_portal` sets `SpiralIntroState::requested`
 //! when the steps beat ends and stops driving its own scene while this one is active.
@@ -65,7 +65,7 @@ const WALK_SECS: f32 = 6.0;
 const SETTLE_SECS: f32 = 0.3;
 
 /// Typewriter speed (characters per second, about reading pace so the text keeps up with the
-/// voice) and fade-out before the Casino.
+/// voice) and fade-out into the sewers.
 const TYPE_CPS: f32 = 16.0;
 const FADE_SECS: f32 = 1.4;
 
@@ -78,40 +78,49 @@ const PORTAL_SECS: f32 = 4.5;
 const PORTAL_HW: f32 = 18.0;
 const PORTAL_HEIGHT: f32 = 72.0;
 /// Ooze tentacles take Stan: one over his mouth, two round his chest and legs, a struggle, then
-/// he is pulled back into the doorway (to ~4.2 s) and his lantern goes out with him.
+/// he is pulled back into the doorway (3.0-4.2 s), dropping his lantern on the step as he goes.
 const GRAB_SECS: f32 = 5.0;
+const LANTERN_DROP_AT: f32 = 3.0;
+/// The others follow Stan: walking down the steps at the stairwell pace, each steps into the
+/// doorway over `ENTER_SECS` when they reach it (Derek, furthest back, is last in).
+const FOLLOW_SPEED: f32 = STEP_W as f32 / STRIDE_SECS;
+const ENTER_SECS: f32 = 0.7;
+const FOLLOW_SECS: f32 = 3.4;
 
 /// One step of the scene, played in order. Lines wait for Space (or a click/tap) once typed.
 #[derive(Clone, Copy)]
 enum Beat {
     /// Narrator line: (line, min_seconds before it can be dismissed).
     Narrate(&'static str, f32),
-    /// Nate speaks; shown as "NATE: line".
-    NateSays(&'static str),
+    /// A crew member speaks: (name shown as "NAME: line", line, voice).
+    Says(&'static str, &'static str, &'static str),
     /// Nate crouches, touches the ooze on the step and stands up looking at his green hand.
     NatePickup,
     /// A swirling green portal opens in the rock behind Stan, then goes black: an open doorway.
     StanPortal,
     /// Ooze tentacles from the doorway wrap Stan and drag him in.
     StanGrabbed,
+    /// The rest of the crew walk down to the doorway and follow Stan in, one after another.
+    CrewFollows,
 }
 
-const BEATS: [Beat; 7] = [
+const BEATS: [Beat; 11] = [
     Beat::Narrate("The steps twist down and down, deeper than any pub cellar has a right to go...", WALK_SECS),
-    Beat::NateSays("Wait.....WHY IS THIS ALL STICKY?!"),
+    Beat::Says("NATE", "Wait.....WHY IS THIS ALL STICKY?!", "nate"),
     Beat::NatePickup,
-    Beat::NateSays("Hmm....As I suspected, it's secret ooze...but from where?!"),
+    Beat::Says("NATE", "Hmm....As I suspected, it's secret ooze...but from where?!", "nate"),
     Beat::StanPortal,
-    Beat::Narrate(
-        "Ancient gold brick weeps with moss. While the hooded figure has somehow escaped your grasp, far below the faint jingle of slot machines and old jazz eases your mind.",
-        0.0,
-    ),
     Beat::StanGrabbed,
+    Beat::Says("TJ", "Did that really just happen? Tell me you guys saw that too?", "tj"),
+    Beat::Says("DEREK", "I'm pretty sure the lumberjack onesie has all our tendies..", "derek"),
+    Beat::Says("GLENN", "After him!", "glenn"),
+    Beat::Says("NATE", "Guys? This ooze isn't coming off..", "nate"),
+    Beat::CrewFollows,
 ];
 
-type Rgb = [f32; 3];
+pub(crate) type Rgb = [f32; 3];
 
-const fn rgb(r: f32, g: f32, b: f32) -> Rgb {
+pub(crate) const fn rgb(r: f32, g: f32, b: f32) -> Rgb {
     [r, g, b]
 }
 
@@ -160,7 +169,7 @@ const STAN: [&str; 29] = [
 ];
 
 /// TJ: glasses, navy shirt with a white collar, dark pants, white cast on his broken ankle.
-const TJ: [&str; 27] = [
+pub(crate) const TJ: [&str; 27] = [
     ".....KKKKKK.....",
     "....KHHHHHHK....",
     "...KHHHHHHHHK...",
@@ -192,7 +201,7 @@ const TJ: [&str; 27] = [
 
 /// Nate: navy cap with a white front, glasses, brown beard, navy jacket with white trim,
 /// jeans and white shoes.
-const NATE: [&str; 27] = [
+pub(crate) const NATE: [&str; 27] = [
     "......KKKK......",
     ".....KNNNNK.....",
     "....KNwwwwNK....",
@@ -223,7 +232,7 @@ const NATE: [&str; 27] = [
 ];
 
 /// Glenn: short black hair, black tank top with big bare arms, shorts and red shoes.
-const GLENN: [&str; 27] = [
+pub(crate) const GLENN: [&str; 27] = [
     "................",
     "....KKKKKKKK....",
     "...KHHHHHHHHK...",
@@ -255,7 +264,7 @@ const GLENN: [&str; 27] = [
 
 /// Derek: grey hoodie (hood bunched at the shoulders, drawstrings, kangaroo pocket), beard,
 /// dark hair, navy pants and black shoes.
-const DEREK: [&str; 27] = [
+pub(crate) const DEREK: [&str; 27] = [
     "................",
     ".....KKKKKK.....",
     "....KHHHHHHK....",
@@ -320,7 +329,7 @@ fn stan_color(c: char, x: usize, y: usize) -> Option<Rgb> {
     })
 }
 
-fn tj_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
+pub(crate) fn tj_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
     Some(match c {
         'H' => rgb(0.20, 0.13, 0.09),
         'G' => rgb(0.08, 0.08, 0.10),
@@ -334,7 +343,7 @@ fn tj_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
     })
 }
 
-fn nate_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
+pub(crate) fn nate_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
     Some(match c {
         'N' => rgb(0.09, 0.16, 0.38),
         'w' => WHITE,
@@ -451,7 +460,7 @@ fn nate_pose(e: Option<f32>) -> Option<Vec<Vec<char>>> {
     })
 }
 
-fn glenn_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
+pub(crate) fn glenn_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
     Some(match c {
         'H' => rgb(0.05, 0.05, 0.06),
         'T' => rgb(0.11, 0.11, 0.15),
@@ -461,7 +470,7 @@ fn glenn_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
     })
 }
 
-fn derek_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
+pub(crate) fn derek_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
     Some(match c {
         'H' => rgb(0.22, 0.15, 0.10),
         'R' => rgb(0.16, 0.11, 0.08),
@@ -474,7 +483,7 @@ fn derek_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
     })
 }
 
-fn common_color(c: char) -> Option<Rgb> {
+pub(crate) fn common_color(c: char) -> Option<Rgb> {
     Some(match c {
         'K' => OUTLINE,
         'S' => SKIN,
@@ -506,12 +515,17 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-type ColorFn = fn(char, usize, usize) -> Option<Rgb>;
+pub(crate) type ColorFn = fn(char, usize, usize) -> Option<Rgb>;
 
 /// One of the crew: sprite and colours.
 struct Walker {
     rows: &'static [&'static str],
     color: ColorFn,
+}
+
+/// Where crew member `n` stands across the pixel screen (canvas x of their centre).
+fn crew_x(n: usize) -> i32 {
+    step_center_x(STAN_STEP) - (CREW.len() - 1 - n) as i32 * CREW_SPACING
 }
 
 /// Nate's and Stan's places in `CREW`.
@@ -531,8 +545,6 @@ const CREW: [Walker; 5] = [
 struct Frame8 {
     lantern_origin: (i32, i32),
     light: (f32, f32),
-    /// Lantern brightness: 1, dropping to 0 as Stan is dragged into the doorway with it.
-    lamp: f32,
     /// Stan's centre x and the step top under him (the portal stands on that step behind him).
     stan_feet: (i32, i32),
     /// Seconds since the portal began opening (`None` before it).
@@ -701,8 +713,15 @@ fn put_px_one(cv: &mut Canvas, x: i32, y: i32, c: Rgb) {
 /// step every `STRIDE_SECS` while the crew stays at the same screen positions. `settle` (0 to 1)
 /// eases everyone out of their stride onto the step under them, for when the walk stops.
 /// `nate_pickup` is how far into his pick-up Nate is, `grab` how far into the tentacles taking
-/// Stan (`None` before each).
-fn compose(cv: &mut Canvas, t: f32, settle: f32, nate_pickup: Option<f32>, grab: Option<f32>) -> Frame8 {
+/// Stan, `follow` how long since the others set off after him (`None` before each).
+fn compose(
+    cv: &mut Canvas,
+    t: f32,
+    settle: f32,
+    nate_pickup: Option<f32>,
+    grab: Option<f32>,
+    follow: Option<f32>,
+) -> Frame8 {
     // Scroll in whole pixels; the vertical part follows the stair slope exactly (RISE:STEP_W)
     let ox = (t / STRIDE_SECS * STEP_W as f32).floor() as i32;
     let oy = ox * RISE / STEP_W;
@@ -880,11 +899,9 @@ fn compose(cv: &mut Canvas, t: f32, settle: f32, nate_pickup: Option<f32>, grab:
     // current step it is: it steps down onto the step during the first 30% (feet start level with
     // the step above), and its trailing leg swings up during the last 40%, alternating legs. The
     // spacing is a little wider than a step, so each lands a beat after the one in front.
-    let mut stan = (0, 0);
-    // Overwritten by each walker; Stan is last
-    let mut stan_feet = (0, 0);
-    for (n, w) in CREW.iter().enumerate() {
-        let cx = step_center_x(STAN_STEP) - (CREW.len() - 1 - n) as i32 * CREW_SPACING;
+    // Feet height, raised-leg lift and which leg for a walker centred at canvas x `cx`.
+    // `settle` eases them out of their stride onto the step under them.
+    let place = |cx: i32, settle: f32| {
         let along = cx - X0 + ox;
         let k = along.div_euclid(STEP_W);
         let stride = along.rem_euclid(STEP_W) as f32 / STEP_W as f32;
@@ -896,6 +913,16 @@ fn compose(cv: &mut Canvas, t: f32, settle: f32, nate_pickup: Option<f32>, grab:
         } else {
             PX * if stride >= 0.6 { 2 } else if stride >= 0.5 { 1 } else { 0 }
         };
+        (feet, lift, k.rem_euclid(2) == 0)
+    };
+    // The doorway opens behind where Stan stopped
+    let door_x = crew_x(STAN_IDX);
+    let door_feet = place(door_x, settle).0;
+    let mut stan = (0, 0);
+    let stan_feet = (door_x, door_feet);
+    for (n, w) in CREW.iter().enumerate() {
+        let cx = crew_x(n);
+        let (feet, lift, right_leg) = place(cx, settle);
         let left = cx - 8 * PX;
         let rows = if n == NATE_IDX {
             // Once the walk stops there's ooze at Nate's feet; he picks at it during the pick-up
@@ -907,7 +934,6 @@ fn compose(cv: &mut Canvas, t: f32, settle: f32, nate_pickup: Option<f32>, grab:
             None
         };
         let rows = rows.unwrap_or_else(|| w.rows.iter().map(|s| s.chars().collect()).collect());
-        stan_feet = (cx, feet);
         if n == STAN_IDX {
             if let Some(e) = grab {
                 // Struggling in the tentacles, then dragged back into the doorway
@@ -916,24 +942,48 @@ fn compose(cv: &mut Canvas, t: f32, settle: f32, nate_pickup: Option<f32>, grab:
                 stan = (left + shake, feet - rows.len() as i32 * PX);
                 continue;
             }
+        } else if let Some(f) = follow {
+            // Walk on down the steps to the doorway, then step into the dark after Stan
+            let arrive = (door_x - cx) as f32 / FOLLOW_SPEED;
+            if f < arrive {
+                let wx = cx + (f * FOLLOW_SPEED).round() as i32;
+                let (wf, wl, wr) = place(wx, 0.0);
+                blit_walker(cv, &rows, w.color, wx - 8 * PX, wf, wl, wr);
+            } else {
+                let pull = smoothstep(0.0, ENTER_SECS, f - arrive);
+                blit_pulled(cv, &rows, w.color, door_x - 8 * PX, door_feet, door_centre(stan_feet), pull);
+            }
+            continue;
         }
-        stan = blit_walker(cv, &rows, w.color, left, feet, lift, k.rem_euclid(2) == 0);
+        stan = blit_walker(cv, &rows, w.color, left, feet, lift, right_leg);
     }
 
-    // Arm held out to the lantern hanging at Stan's side (Stan is drawn last); both go into the
-    // doorway with him
+    // Arm held out to the lantern hanging at Stan's side (Stan is drawn last). When the tentacles
+    // yank him back he lets go: the lantern drops onto his step, bounces once and stays there lit.
     let (stan_left, stan_top) = stan;
-    let (pull, lamp) = grab.map_or((0.0, 1.0), |e| (grab_state(e).1, 1.0 - smoothstep(3.4, 4.2, e)));
-    if pull == 0.0 {
+    let dropped = grab.map(|e| e - LANTERN_DROP_AT).filter(|&d| d >= 0.0);
+    if dropped.is_none() {
         for dx in 13..16 {
             put_px(cv, stan_left + dx * PX, stan_top + 15 * PX, SKIN);
         }
     }
-    let hand = ((stan_left + 15 * PX) as f32, (stan_top + 15 * PX) as f32);
-    let hand = pulled(hand, door_centre(stan_feet), pull);
-    let lantern_origin = (hand.0.round() as i32, hand.1.round() as i32);
+    let mut lantern_origin = (stan_left + 15 * PX, stan_top + 15 * PX);
+    if let Some(d) = dropped {
+        let ground = stan_feet.1 - LANTERN.len() as i32 * PX;
+        let drop = (ground - lantern_origin.1) as f32;
+        let gravity: f32 = 700.0;
+        let land = (2.0 * drop / gravity).sqrt();
+        let y = if d < land {
+            lantern_origin.1 as f32 + 0.5 * gravity * d * d
+        } else {
+            // One small bounce, then it rests on the step
+            let b = d - land;
+            ground as f32 - if b < 0.16 { 3.0 * (b / 0.16 * std::f32::consts::PI).sin() } else { 0.0 }
+        };
+        lantern_origin.1 = y.round() as i32;
+    }
     let light = (lantern_origin.0 as f32 + 2.5 * PX as f32, lantern_origin.1 as f32 + 4.0 * PX as f32);
-    Frame8 { lantern_origin, light, lamp, stan_feet, portal: None, grab }
+    Frame8 { lantern_origin, light, stan_feet, portal: None, grab }
 }
 
 /// Lights the composed frame with the flickering lantern (smooth falloff plus a warm halo) and
@@ -952,7 +1002,7 @@ fn render_frame(cv: &Canvas, frame: &Frame8, t: f32, out: &mut [u8]) {
             let dx = x as f32 - lx;
             let dy = (y as f32 - ly) * 1.15;
             let d = (dx * dx + dy * dy).sqrt();
-            let fall = (1.0 - d / radius).clamp(0.0, 1.0).powf(1.3) * frame.lamp;
+            let fall = (1.0 - d / radius).clamp(0.0, 1.0).powf(1.3);
             let lit = if cv.crew[y * W + x] {
                 0.72 + 0.45 * fall * flicker
             } else {
@@ -983,12 +1033,10 @@ fn render_frame(cv: &Canvas, frame: &Frame8, t: f32, out: &mut [u8]) {
     if let Some(e) = frame.grab {
         draw_tentacles(frame.stan_feet, e, out);
     }
-    // Lantern itself: glowing glass and a flame that flickers between hot white and amber (gone
-    // once Stan has been dragged most of the way into the doorway)
+    // Lantern itself: glowing glass and a flame that flickers between hot white and amber
     let hot = (t * 17.0).sin() > 0.0;
     let (ox, oy) = frame.lantern_origin;
-    let lantern = if frame.lamp > 0.25 { &LANTERN[..] } else { &[][..] };
-    for (sy, row) in lantern.iter().enumerate() {
+    for (sy, row) in LANTERN.iter().enumerate() {
         for (sx, ch) in row.chars().enumerate() {
             let c = match ch {
                 'K' => [0.10, 0.07, 0.05],
@@ -1202,6 +1250,8 @@ pub struct SpiralIntroState {
     pickup_at: Option<f32>,
     portal_at: Option<f32>,
     grab_at: Option<f32>,
+    /// Scene time when the rest of the crew started after Stan.
+    follow_at: Option<f32>,
     /// Next tentacle sound cue to play (index into `GRAB_SFX`).
     grab_sfx: usize,
     typed: f32,
@@ -1224,6 +1274,10 @@ struct SpiralEntity;
 /// The dialogue window along the top of the pixel screen.
 #[derive(Component)]
 struct SpiralWindow;
+
+/// The window's tail, pointing down at whoever is speaking.
+#[derive(Component)]
+struct SpiralTail;
 
 /// The window's text (the white line and its drop shadow both carry this).
 #[derive(Component)]
@@ -1256,38 +1310,37 @@ fn stairwell_test_link(mut spiral: ResMut<SpiralIntroState>) {
     }
 }
 
-/// Size of the dialogue window art and its corner slices (texture pixels).
+/// Size of the dialogue window art and its corner slices (texture pixels, drawn 1:1 in UI points).
 const WINDOW_TEX: usize = 96;
 const WINDOW_SLICE: f32 = 24.0;
+/// The window's tail (pointer to the speaker): its size, and how far it overlaps the window's
+/// bottom edge so the two read as one shape.
+const TAIL_W: usize = 44;
+const TAIL_H: usize = 30;
+const TAIL_OVERLAP: usize = 8;
 
-/// The dialogue window's art, drawn smooth (anti-aliased): a rounded panel with a dark outer line,
-/// a light silver border, a thin dark inner line and a blue gradient fill, bright at the top and
-/// deep navy at the bottom. It is 9-sliced, so the corners stay crisp at any window size.
-fn window_image() -> Image {
-    let s = WINDOW_TEX as f32;
-    let radius = 14.0;
+/// One pixel of the dialogue panel, `depth` pixels inside its edge and `v` (0 top, 1 bottom) of
+/// the way down the window art: a dark outer line, a silver border, a thin dark inner line and a
+/// blue gradient fill, each blended over 1px so every edge is smooth. Returns colour and alpha.
+fn panel_pixel(depth: f32, v: f32) -> ([f32; 3], f32) {
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t.clamp(0.0, 1.0)) };
-    // How far past `edge` (in pixels from the outside) this depth is, as a 1px soft step
-    let past = |depth: f32, edge: f32| (depth - edge + 0.5).clamp(0.0, 1.0);
-    let mut data = vec![0u8; WINDOW_TEX * WINDOW_TEX * 4];
-    for y in 0..WINDOW_TEX {
-        for x in 0..WINDOW_TEX {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            // Signed distance to the rounded rectangle (negative inside)
-            let qx = (px - s / 2.0).abs() - (s / 2.0 - radius);
-            let qy = (py - s / 2.0).abs() - (s / 2.0 - radius);
-            let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
-            let depth = -d;
-            let v = py / s;
-            let outer = [0.10, 0.10, 0.14];
-            let silver = mix([0.93, 0.94, 0.98], [0.66, 0.69, 0.78], v);
-            let inner = [0.08, 0.10, 0.24];
-            let fill = mix([0.18, 0.33, 0.76], [0.03, 0.06, 0.30], v);
-            let mut c = mix(outer, silver, past(depth, 1.5));
-            c = mix(c, inner, past(depth, 5.5));
-            c = mix(c, fill, past(depth, 7.0));
-            let alpha = (depth + 0.5).clamp(0.0, 1.0);
-            let i = (y * WINDOW_TEX + x) * 4;
+    let past = |edge: f32| (depth - edge + 0.5).clamp(0.0, 1.0);
+    let outer = [0.10, 0.10, 0.14];
+    let silver = mix([0.93, 0.94, 0.98], [0.66, 0.69, 0.78], v);
+    let inner = [0.08, 0.10, 0.24];
+    let fill = mix([0.18, 0.33, 0.76], [0.03, 0.06, 0.30], v);
+    let mut c = mix(outer, silver, past(1.5));
+    c = mix(c, inner, past(5.5));
+    c = mix(c, fill, past(7.0));
+    (c, (depth + 0.5).clamp(0.0, 1.0))
+}
+
+fn panel_image(w: usize, h: usize, pixel: impl Fn(f32, f32) -> ([f32; 3], f32)) -> Image {
+    let mut data = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let (c, alpha) = pixel(x as f32 + 0.5, y as f32 + 0.5);
+            let i = (y * w + x) * 4;
             for k in 0..3 {
                 data[i + k] = (c[k] * 255.0).round() as u8;
             }
@@ -1295,7 +1348,7 @@ fn window_image() -> Image {
         }
     }
     let mut image = Image::new(
-        Extent3d { width: WINDOW_TEX as u32, height: WINDOW_TEX as u32, depth_or_array_layers: 1 },
+        Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
         TextureDimension::D2,
         data,
         TextureFormat::Rgba8UnormSrgb,
@@ -1303,6 +1356,55 @@ fn window_image() -> Image {
     );
     image.sampler = ImageSampler::linear();
     image
+}
+
+/// The dialogue window's art: a rounded panel (see `panel_pixel`), bright blue at the top and
+/// deep navy at the bottom. It is 9-sliced, so the corners stay crisp at any window size.
+fn window_image() -> Image {
+    let s = WINDOW_TEX as f32;
+    let radius = 14.0;
+    panel_image(WINDOW_TEX, WINDOW_TEX, |px, py| {
+        // Signed distance to the rounded rectangle (negative inside)
+        let qx = (px - s / 2.0).abs() - (s / 2.0 - radius);
+        let qy = (py - s / 2.0).abs() - (s / 2.0 - radius);
+        let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
+        panel_pixel(-d, py / s)
+    })
+}
+
+/// The window's tail: a downward wedge drawn as one shape with the bottom strip of the window it
+/// overlaps (the union of the two), so the window's border opens into it and runs down both
+/// sides to the point with no line across the join.
+fn tail_image() -> Image {
+    let (w, h, o) = (TAIL_W as f32, TAIL_H as f32, TAIL_OVERLAP as f32);
+    let s = WINDOW_TEX as f32;
+    let apex = (w / 2.0, h - 1.0);
+    let half_base = w / 2.0 - 2.0;
+    // Inside distance to the line through `a` and the apex (positive on the wedge's side)
+    let side = |a: (f32, f32), px: f32, py: f32, sign: f32| {
+        let (dx, dy) = (apex.0 - a.0, apex.1 - a.1);
+        let len = (dx * dx + dy * dy).sqrt();
+        sign * ((px - a.0) * dy - (py - a.1) * dx) / len
+    };
+    panel_image(TAIL_W, TAIL_H, |px, py| {
+        let wedge = side((w / 2.0 - half_base, o), px, py, 1.0).min(side((w / 2.0 + half_base, o), px, py, -1.0));
+        // The window's bottom edge is `o` pixels down this image
+        let window = o - py;
+        let v = ((s - o + py) / s).min(1.0);
+        panel_pixel(wedge.max(window), v)
+    })
+}
+
+/// `CREW` index for a speaker's name.
+fn crew_index(name: &str) -> Option<usize> {
+    ["DEREK", "GLENN", "NATE", "TJ", "STAN"].iter().position(|&n| n == name)
+}
+
+/// The tail's `left` inside the window (which spans 3%-97% of the screen) so it sits above
+/// crew member `n`.
+fn tail_left_percent(n: usize) -> f32 {
+    let screen = crew_x(n) as f32 / W as f32 * 100.0;
+    (screen - 3.0) / 94.0 * 100.0
 }
 
 fn start_spiral_intro(
@@ -1321,13 +1423,14 @@ fn start_spiral_intro(
     spiral.pickup_at = None;
     spiral.portal_at = None;
     spiral.grab_at = None;
+    spiral.follow_at = None;
     spiral.grab_sfx = 0;
     spiral.typed = 0.0;
     spiral.fading = None;
     stop_voice();
 
     let mut canvas = Canvas::new();
-    let frame = compose(&mut canvas, 0.0, 0.0, None, None);
+    let frame = compose(&mut canvas, 0.0, 0.0, None, None, None);
     let mut data = vec![0u8; W * H * 4];
     render_frame(&canvas, &frame, 0.0, &mut data);
     let mut image = Image::new(
@@ -1342,6 +1445,7 @@ fn start_spiral_intro(
     spiral.image = Some(image.clone());
     commands.insert_resource(SpiralCanvas(canvas));
     let window_art = images.add(window_image());
+    let tail_art = images.add(tail_image());
 
     // --- UI: pixel screen (16:9, letterboxed) with the dialogue window along its top, fade ---
     // The window starts hidden; `update_spiral_intro` shows it for each line.
@@ -1396,6 +1500,21 @@ fn start_spiral_intro(
                         Visibility::Hidden,
                     ))
                     .with_children(|win| {
+                        // Tail to the speaker: overlaps the window's bottom edge by TAIL_OVERLAP
+                        win.spawn((
+                            SpiralTail,
+                            ImageNode::new(tail_art),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                width: Val::Px(TAIL_W as f32),
+                                height: Val::Px(TAIL_H as f32),
+                                bottom: Val::Px(-((TAIL_H - TAIL_OVERLAP) as f32)),
+                                left: Val::Percent(50.0),
+                                margin: UiRect::left(Val::Px(-(TAIL_W as f32) / 2.0)),
+                                ..default()
+                            },
+                            Visibility::Hidden,
+                        ));
                         win.spawn(Node { width: Val::Percent(100.0), ..default() }).with_children(|txt| {
                             // Drop shadow first so the white text sits on top of it
                             txt.spawn((
@@ -1442,12 +1561,12 @@ fn update_spiral_intro(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     touches: Res<Touches>,
-    mut stats: ResMut<crate::state::PlayerStats>,
     mut spiral: ResMut<SpiralIntroState>,
     canvas: Option<ResMut<SpiralCanvas>>,
     mut images: ResMut<Assets<Image>>,
     mut next_state: SceneTransition,
-    mut window_q: Query<&mut Visibility, With<SpiralWindow>>,
+    mut window_q: Query<&mut Visibility, (With<SpiralWindow>, Without<SpiralTail>)>,
+    mut tail_q: Query<(&mut Node, &mut Visibility), (With<SpiralTail>, Without<SpiralWindow>)>,
     mut texts: Query<&mut Text, With<SpiralText>>,
     mut fade_q: Query<&mut BackgroundColor, With<SpiralFade>>,
 ) {
@@ -1459,9 +1578,8 @@ fn update_spiral_intro(
     let t = spiral.t;
 
     if crate::skip::skipping() {
-        // The sage greets the crew at the bottom of the stairs (`casino_intro.rs`)
-        stats.casino_intro_pending = true;
-        next_state.set(GameState::CasinoPlay);
+        // The crew follow Stan through the ooze doorway into the sewers (`sewer.rs`)
+        next_state.set(GameState::SewerPlay);
         return;
     }
     let pressed = keys.just_pressed(KeyCode::Space) || mouse.just_pressed(MouseButton::Left) || touches.any_just_pressed();
@@ -1469,10 +1587,10 @@ fn update_spiral_intro(
     // --- Start the current beat: show the window for lines, speak, or start a motion ---
     let beat = BEATS[spiral.beat];
     let line = match beat {
-        Beat::Narrate(line, _) | Beat::NateSays(line) => Some(line),
+        Beat::Narrate(line, _) | Beat::Says(_, line, _) => Some(line),
         _ => None,
     };
-    let prefix = if matches!(beat, Beat::NateSays(..)) { "NATE: " } else { "" };
+    let prefix = if let Beat::Says(name, ..) = beat { format!("{name}: ") } else { String::new() };
     if !spiral.beat_started && spiral.fading.is_none() {
         spiral.beat_started = true;
         spiral.beat_t = 0.0;
@@ -1481,17 +1599,26 @@ fn update_spiral_intro(
             *vis = if line.is_some() { Visibility::Inherited } else { Visibility::Hidden };
         }
         for mut text in &mut texts {
-            text.0 = prefix.to_string();
+            text.0.clone_from(&prefix);
+        }
+        // Point the window's tail at whoever is speaking (none for the narrator)
+        let speaker = if let Beat::Says(name, ..) = beat { crew_index(name) } else { None };
+        if let Ok((mut node, mut vis)) = tail_q.get_single_mut() {
+            *vis = if speaker.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+            if let Some(n) = speaker {
+                node.left = Val::Percent(tail_left_percent(n));
+            }
         }
         match beat {
             Beat::Narrate(line, _) => speak_voice(line, "narrator"),
-            Beat::NateSays(line) => speak_voice(line, "nate"),
+            Beat::Says(_, line, voice) => speak_voice(line, voice),
             Beat::NatePickup => spiral.pickup_at = Some(t),
             Beat::StanPortal => {
                 spiral.portal_at = Some(t);
                 play_sfx("portal_warp");
             }
             Beat::StanGrabbed => spiral.grab_at = Some(t),
+            Beat::CrewFollows => spiral.follow_at = Some(t),
         }
     }
     spiral.beat_t += dt;
@@ -1511,7 +1638,14 @@ fn update_spiral_intro(
         if let Some(img) = images.get_mut(handle) {
             let settle = smoothstep(WALK_SECS, WALK_SECS + SETTLE_SECS, t);
             let since = |at: Option<f32>| at.map(|a| t - a);
-            let mut frame = compose(&mut canvas.0, t.min(WALK_SECS), settle, since(spiral.pickup_at), since(spiral.grab_at));
+            let mut frame = compose(
+                &mut canvas.0,
+                t.min(WALK_SECS),
+                settle,
+                since(spiral.pickup_at),
+                since(spiral.grab_at),
+                since(spiral.follow_at),
+            );
             frame.portal = since(spiral.portal_at);
             render_frame(&canvas.0, &frame, t, &mut img.data);
         }
@@ -1546,6 +1680,7 @@ fn update_spiral_intro(
         match beat {
             Beat::NatePickup => spiral.beat_t >= PICKUP_SECS,
             Beat::StanPortal => spiral.beat_t >= PORTAL_SECS,
+            Beat::CrewFollows => spiral.beat_t >= FOLLOW_SECS,
             _ => spiral.beat_t >= GRAB_SECS,
         }
     };
@@ -1567,9 +1702,8 @@ fn update_spiral_intro(
             bg.0 = Color::srgba(0.0, 0.0, 0.0, (f / FADE_SECS).clamp(0.0, 1.0));
         }
         if f >= FADE_SECS {
-            // The sage greets the crew at the bottom of the stairs (`casino_intro.rs`)
-            stats.casino_intro_pending = true;
-            next_state.set(GameState::CasinoPlay);
+            // Through the ooze doorway after Stan, into the sewers (`sewer.rs`)
+            next_state.set(GameState::SewerPlay);
         }
     }
 }

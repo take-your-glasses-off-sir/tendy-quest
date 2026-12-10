@@ -29,6 +29,7 @@ mod player;
 mod pub_portal;
 mod ragdoll;
 mod scooter;
+mod sewer;
 mod shapes;
 mod skatepark;
 mod skip;
@@ -144,6 +145,8 @@ fn main() {
         .add_plugins(tarot::TarotPlugin)
         // 8-bit pixel-art spiral stairwell chiptune intro to Casino (spiral_intro.rs).
         .add_plugins(spiral_intro::SpiralIntroPlugin)
+        // 16-bit top-down Cedar Rapids sewers dungeon through Stan's ooze doorway (sewer.rs).
+        .add_plugins(sewer::SewerPlugin)
         // [I] Inventory & equipment screen, discovery, AC totals & items.json catalog (inventory.rs / items.rs).
         .add_plugins(inventory::InventoryPlugin)
         // Full-game distributed 5-player co-op WebRTC mesh + voice chat + Craft sync (net.rs).

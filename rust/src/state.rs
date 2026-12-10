@@ -28,6 +28,8 @@ pub enum GameState {
     PubPortalCutscene,
     /// Level 3: Dedicated spacious Tendy Palace Casino hall (`casino.rs`).
     CasinoPlay,
+    /// The Cedar Rapids sewers: 16-bit top-down puzzle dungeon through Stan's ooze doorway (`sewer.rs`).
+    SewerPlay,
     /// Willy Wonka + 2001 Stargate 5-hero roller coaster cutscene (`club.rs`).
     CoasterCutscene,
     /// Level 4: Shiny Trippy Velvet Disco Club (`club.rs`).
