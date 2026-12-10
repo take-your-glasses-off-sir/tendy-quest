@@ -3,9 +3,12 @@
 //! After the crew follows the cloaked sage behind the bar and down the steps, the screen cuts to
 //! a flat, side-on pixel-art scene: Stan (holding a lantern), TJ, Nate, Glenn and Derek standing in a
 //! line on stone steps that descend along a mossy gold-brick wall. Everything is drawn in code
-//! into a 192x108 image shown full-screen with nearest-neighbour sampling. The scene is still;
-//! only the lantern flame and its dithered light flicker. NES-style typewriter text box and a
-//! chiptune score play over it, then it fades into the Casino.
+//! into a 192x108 image shown full-screen with nearest-neighbour sampling. The camera holds still
+//! while the crew walks down: the steps and wall slide up-left past them, the central pillar's
+//! bricks turn around its curve, and each of the five steps down onto the next stair with
+//! alternating legs. The lantern flame and its dithered light flicker and travel with Stan.
+//! NES-style typewriter text box (at the top, over the bare wall above the crew) and a chiptune
+//! score play over it, then it fades into the Casino.
 //!
 //! Runs inside `GameState::PubPortalCutscene`: `pub_portal` sets `SpiralIntroState::requested`
 //! when the steps beat ends and stops driving its own scene while this one is active.
@@ -19,36 +22,72 @@ use crate::audio::{is_voice_speaking, play_chiptune_music, play_sfx, speak_voice
 use crate::state::GameState;
 use crate::transition::{SceneTransition, sim_running};
 
-/// Pixel canvas (16:9).
-const W: usize = 192;
-const H: usize = 108;
+/// Pixel canvas (16:9). Twice the old 192x108, so the wall, steps and pillar get finer detail.
+const W: usize = 384;
+const H: usize = 216;
+/// Sprites are authored at the old resolution and drawn as `PX`x`PX` blocks.
+const PX: i32 = 2;
 
 /// Side-view stairs descending to the right: step `i` spans `X0 + i*STEP_W` and its top is at
-/// `Y0 + i*RISE`.
-const STEP_W: i32 = 20;
-const RISE: i32 = 5;
-const X0: i32 = -40;
-const Y0: i32 = 30;
+/// `Y0 + i*RISE`. `Y0` keeps the crew in the lower half, leaving bare wall above them for the
+/// dialogue box.
+const STEP_W: i32 = 40;
+const RISE: i32 = 10;
+const X0: i32 = -80;
+const Y0: i32 = 100;
 const STEP_COUNT: i32 = 14;
 /// Left edge of the spiral's central pillar.
-const PILLAR_X: i32 = W as i32 - 22;
+const PILLAR_X: i32 = W as i32 - 44;
+/// Radius of the pillar's curve, used to bunch its brick joints toward the silhouette edge.
+const PILLAR_R: f32 = 44.0;
+/// Seconds for the crew to walk down one step.
+const STRIDE_SECS: f32 = 0.5;
+/// One full turn of the spiral is `TURN_STEPS` steps. The wall, moss, steps and pillar repeat
+/// every turn, so the walk loops with no seam (the README GIF is exactly one turn).
+const TURN_STEPS: i32 = 16;
+const TURN_W: i32 = TURN_STEPS * STEP_W;
+const TURN_H: i32 = TURN_STEPS * RISE;
+/// The pillar's 12-row courses rise this many rows per turn (a whole number of course pairs, so
+/// the pillar repeats every turn too).
+const PILLAR_RISE: i32 = 144;
+/// Stan walks at the centre of this step; the others follow behind him at even spacing.
+const STAN_STEP: i32 = 9;
+const CREW_SPACING: i32 = 44;
+
+/// The crew walks down for this long under the first line, then stops (feet planted over
+/// `SETTLE_SECS`) and the scene holds still with only the lantern flickering.
+const WALK_SECS: f32 = 15.0;
+const SETTLE_SECS: f32 = 0.3;
 
 /// Typewriter speed (characters per second) and fade-out before the Casino.
 const TYPE_CPS: f32 = 40.0;
 const FADE_SECS: f32 = 1.4;
 
-/// (speaker, line, voice, min_seconds).
-const SPIRAL_LINES: [(&str, &str, &str, f32); 2] = [
-    (
-        "NARRATOR",
-        "The steps twist down and down, deeper than any pub cellar has a right to go...",
-        "narrator",
-        6.0,
-    ),
-    (
-        "NARRATOR",
+/// Nate's pick-up: crouch, reach down to the ooze, stand, raise the green hand to look at it.
+const PICKUP_SECS: f32 = 2.2;
+/// Speech bubble, as fractions of the pixel screen's height (its tail is drawn in the canvas
+/// from the bubble's bottom edge down to the speaker).
+const BUBBLE_TOP: f32 = 0.05;
+const BUBBLE_H: f32 = 0.22;
+
+/// One step of the scene, played in order.
+#[derive(Clone, Copy)]
+enum Beat {
+    /// Narrator line in the NES box: (line, min_seconds).
+    Narrate(&'static str, f32),
+    /// Nate speaks in a speech bubble pointing at him: (line, min_seconds).
+    NateSays(&'static str, f32),
+    /// Nate crouches, touches the ooze on the step and stands up looking at his green hand.
+    NatePickup,
+}
+
+const BEATS: [Beat; 5] = [
+    Beat::Narrate("The steps twist down and down, deeper than any pub cellar has a right to go...", WALK_SECS),
+    Beat::NateSays("Wait.....WHY IS THIS ALL STICKY?!", 3.0),
+    Beat::NatePickup,
+    Beat::NateSays("Hmm....As I suspected, it's secret ooze...but from where?!", 4.0),
+    Beat::Narrate(
         "Ancient gold brick weeps with moss. While the hooded figure has somehow escaped your grasp, far below the faint jingle of slot machines and old jazz eases your mind.",
-        "narrator",
         8.0,
     ),
 ];
@@ -241,11 +280,14 @@ const LANTERN: [&str; 8] = [
     "..K..",
 ];
 
+/// Sprite colour functions get the pixel's position inside the sprite, so patterns stay put on
+/// the character while they walk.
 fn stan_color(c: char, x: usize, y: usize) -> Option<Rgb> {
     Some(match c {
         'P' => {
-            // Buffalo plaid: 2px checks of red and black, dark red where they cross
-            let (cx, cy) = ((x / 2) % 2 == 0, (y / 2) % 2 == 0);
+            // Buffalo plaid: 2px checks of red and black, dark red where they cross (offset by 2
+            // so the checks line up as they did when the scene was still)
+            let (cx, cy) = (((x + 2) / 2) % 2 == 0, ((y + 2) / 2) % 2 == 0);
             match (cx, cy) {
                 (true, true) => rgb(0.80, 0.09, 0.11),
                 (false, false) => rgb(0.07, 0.05, 0.06),
@@ -284,7 +326,111 @@ fn nate_color(c: char, _x: usize, _y: usize) -> Option<Rgb> {
         'R' => rgb(0.30, 0.18, 0.10),
         'J' => rgb(0.15, 0.26, 0.48),
         'E' => rgb(0.18, 0.25, 0.42),
+        // Secret ooze on his hand and sleeve after the pick-up
+        'Q' => OOZE,
+        'q' => OOZE_DARK,
+        'U' => OOZE_HI,
         _ => return None,
+    })
+}
+
+const OOZE: Rgb = rgb(0.36, 0.86, 0.18);
+const OOZE_DARK: Rgb = rgb(0.18, 0.52, 0.10);
+const OOZE_HI: Rgb = rgb(0.78, 1.0, 0.55);
+
+/// Where Nate's lantern-side arm is during the pick-up.
+#[derive(Clone, Copy, PartialEq)]
+enum NateArm {
+    Down,
+    Reach,
+    Raised,
+}
+
+/// Nate's sprite rows for a pose: `crouch` (0-4) drops that many leg rows so he bends at the
+/// knees; `arm` moves his lantern-side arm (columns 10-13); `ooze` turns that hand and sleeve green.
+fn nate_rows(crouch: usize, arm: NateArm, ooze: bool) -> Vec<Vec<char>> {
+    let mut r: Vec<Vec<char>> = NATE.iter().map(|s| s.chars().collect()).collect();
+    let hand = if ooze { 'Q' } else { 'S' };
+    match arm {
+        NateArm::Down => {
+            if ooze {
+                for row in r.iter_mut().take(17).skip(13) {
+                    row[11] = 'q';
+                    row[12] = 'Q';
+                }
+            }
+        }
+        NateArm::Raised => {
+            // Hanging arm gone, armpit outline under the shoulder
+            for row in r.iter_mut().take(18).skip(14) {
+                for c in &mut row[11..=13] {
+                    *c = '.';
+                }
+            }
+            for c in &mut r[13][11..=14] {
+                *c = 'K';
+            }
+            // Upper arm out from the shoulder, forearm up beside his face, hand at eye level
+            r[12][13] = 'J';
+            r[12][14] = 'J';
+            r[12][15] = 'K';
+            for row in r.iter_mut().take(12).skip(9) {
+                row[12] = 'K';
+                row[13] = if ooze { 'q' } else { 'J' };
+                row[14] = if ooze { 'Q' } else { 'J' };
+                row[15] = 'K';
+            }
+            r[6][13] = 'K';
+            r[6][14] = 'K';
+            for row in r.iter_mut().take(9).skip(7) {
+                row[13] = hand;
+                row[14] = hand;
+                row[15] = 'K';
+            }
+            if ooze {
+                r[7][14] = 'U';
+            }
+        }
+        NateArm::Reach => {}
+    }
+    // Bend at the knees: the five plain leg rows (19-23) lose `crouch` of their number
+    r.drain(19..19 + crouch.min(4));
+    if arm == NateArm::Reach {
+        // Arm straight down past the knee to the step: sleeve to the bottom of the jacket, hand
+        // beside his shoe. Rows below 18 are shifted up by `crouch`.
+        let legs = 19;
+        let sleeve = if ooze { 'q' } else { 'J' };
+        for row in r.iter_mut().take(legs).skip(13) {
+            row[10] = 'K';
+            row[11] = sleeve;
+            row[12] = sleeve;
+            row[13] = 'K';
+        }
+        for row in r.iter_mut().skip(legs).take(2) {
+            row[10] = 'K';
+            row[11] = hand;
+            row[12] = hand;
+            row[13] = 'K';
+        }
+        r[legs + 2][11] = 'K';
+        r[legs + 2][12] = 'K';
+    }
+    r
+}
+
+/// Nate's pose `e` seconds into the pick-up (`None` before it starts).
+fn nate_pose(e: Option<f32>) -> Option<Vec<Vec<char>>> {
+    let e = e?;
+    let ooze = e >= 0.7;
+    let crouch_in = |f: f32| (f.clamp(0.0, 1.0) * 4.0).round() as usize;
+    Some(if e < 0.4 {
+        nate_rows(crouch_in(e / 0.4), NateArm::Down, false)
+    } else if e < 1.0 {
+        nate_rows(4, NateArm::Reach, ooze)
+    } else if e < 1.4 {
+        nate_rows(4 - crouch_in((e - 1.0) / 0.4), NateArm::Down, true)
+    } else {
+        nate_rows(0, NateArm::Raised, true)
     })
 }
 
@@ -338,11 +484,51 @@ fn step_center_x(i: i32) -> i32 {
     X0 + i * STEP_W + STEP_W / 2
 }
 
-/// The static, unlit scene (wall, moss, stairs and the four sprites) plus where the lantern is.
-struct Scene8 {
-    base: Vec<Rgb>,
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+type ColorFn = fn(char, usize, usize) -> Option<Rgb>;
+
+/// One of the crew: sprite and colours.
+struct Walker {
+    rows: &'static [&'static str],
+    color: ColorFn,
+}
+
+/// Nate's place in `CREW`.
+const NATE_IDX: usize = 2;
+
+/// Back to front: Derek (top), Glenn, Nate, TJ, Stan in front with the lantern.
+const CREW: [Walker; 5] = [
+    Walker { rows: &DEREK, color: derek_color },
+    Walker { rows: &GLENN, color: glenn_color },
+    Walker { rows: &NATE, color: nate_color },
+    Walker { rows: &TJ, color: tj_color },
+    Walker { rows: &STAN, color: stan_color },
+];
+
+/// The unlit frame (wall, moss, stairs and the five walking sprites) plus where the lantern is.
+struct Frame8 {
     lantern_origin: (i32, i32),
     light: (f32, f32),
+    /// Top centre of Nate's head, where a speech bubble's tail points.
+    nate_head: (i32, i32),
+    /// Draw the speech bubble's tail down to `nate_head`.
+    bubble_tail: bool,
+}
+
+/// The unlit pixels, plus which of them belong to the crew (lit separately so they stand out).
+struct Canvas {
+    base: Vec<Rgb>,
+    crew: Vec<bool>,
+}
+
+impl Canvas {
+    fn new() -> Self {
+        Self { base: vec![rgb(0.0, 0.0, 0.0); W * H], crew: vec![false; W * H] }
+    }
 }
 
 fn put(base: &mut [Rgb], x: i32, y: i32, c: Rgb) {
@@ -351,30 +537,101 @@ fn put(base: &mut [Rgb], x: i32, y: i32, c: Rgb) {
     }
 }
 
-/// Draws a sprite standing on step `step` (feet on the step top); returns its top-left corner.
-fn blit(base: &mut [Rgb], rows: &[&str], step: i32, color: fn(char, usize, usize) -> Option<Rgb>) -> (i32, i32) {
-    let feet = step_top(step);
-    let left = step_center_x(step) - 8;
-    let top = feet - rows.len() as i32;
+/// Fills a `PX`x`PX` block for one sprite pixel and marks it as crew.
+fn put_px(cv: &mut Canvas, x: i32, y: i32, c: Rgb) {
+    for dy in 0..PX {
+        for dx in 0..PX {
+            let (px, py) = (x + dx, y + dy);
+            if px >= 0 && py >= 0 && (px as usize) < W && (py as usize) < H {
+                let i = py as usize * W + px as usize;
+                cv.base[i] = c;
+                cv.crew[i] = true;
+            }
+        }
+    }
+}
+
+/// First sprite row of the legs: the run of rows at the bottom that are split down the middle
+/// (outline at column 8).
+fn leg_start(rows: &[Vec<char>]) -> usize {
+    let mut r = rows.len();
+    while r > 0 && rows[r - 1].get(8) == Some(&'K') {
+        r -= 1;
+    }
+    r
+}
+
+/// Draws a walking sprite (scaled by `PX`) with its feet at `feet`, one leg raised by `lift`
+/// canvas pixels (the right leg if `right_leg`); returns its top-left corner.
+fn blit_walker(
+    cv: &mut Canvas,
+    rows: &[Vec<char>],
+    color: ColorFn,
+    left: i32,
+    feet: i32,
+    lift: i32,
+    right_leg: bool,
+) -> (i32, i32) {
+    let top = feet - rows.len() as i32 * PX;
+    let legs = leg_start(rows);
     for (sy, row) in rows.iter().enumerate() {
-        for (sx, ch) in row.chars().enumerate() {
+        for (sx, &ch) in row.iter().enumerate() {
             if ch == '.' {
                 continue;
             }
-            let x = left + sx as i32;
-            let y = top + sy as i32;
-            if let Some(c) = common_color(ch).or_else(|| color(ch, x.max(0) as usize, y.max(0) as usize)) {
-                put(base, x, y, c);
+            let raised = sy >= legs && if right_leg { sx > 8 } else { sx < 8 };
+            let x = left + sx as i32 * PX;
+            let y = top + sy as i32 * PX - if raised { lift } else { 0 };
+            if let Some(c) = common_color(ch).or_else(|| color(ch, sx, sy)) {
+                put_px(cv, x, y, c);
             }
         }
     }
     (left, top)
 }
 
-fn build_scene() -> Scene8 {
-    let mut base = vec![rgb(0.10, 0.07, 0.04); W * H];
+/// The glob of secret ooze on the step beside Nate's right shoe (`left`/`feet` are his sprite's
+/// left edge and the step top). Lit like the crew so it stands out.
+fn draw_ooze(cv: &mut Canvas, left: i32, feet: i32) {
+    let rows: [(i32, i32, i32, Rgb); 5] = [
+        (-3, 23, 28, OOZE),
+        (-2, 19, 32, OOZE),
+        (-1, 16, 35, OOZE),
+        (0, 16, 35, OOZE_DARK),
+        (1, 18, 33, OOZE_DARK),
+    ];
+    for (dy, x0, x1, c) in rows {
+        for x in left + x0..left + x1 {
+            put_px_one(cv, x, feet + dy, c);
+        }
+    }
+    for x in left + 24..left + 26 {
+        put_px_one(cv, x, feet - 2, OOZE_HI);
+    }
+}
 
-    // --- Gold brick wall (16x8 bricks, staggered, dark mortar, bevel shading, moss) ---
+/// One canvas pixel, lit like the crew.
+fn put_px_one(cv: &mut Canvas, x: i32, y: i32, c: Rgb) {
+    if x >= 0 && y >= 0 && (x as usize) < W && (y as usize) < H {
+        let i = y as usize * W + x as usize;
+        cv.base[i] = c;
+        cv.crew[i] = true;
+    }
+}
+
+/// Draws the frame at time `t` into `base`. The world (wall, steps, pillar) scrolls up-left one
+/// step every `STRIDE_SECS` while the crew stays at the same screen positions. `settle` (0 to 1)
+/// eases everyone out of their stride onto the step under them, for when the walk stops.
+/// `nate_pickup` is how far into his pick-up Nate is (`None` before it).
+fn compose(cv: &mut Canvas, t: f32, settle: f32, nate_pickup: Option<f32>) -> Frame8 {
+    // Scroll in whole pixels; the vertical part follows the stair slope exactly (RISE:STEP_W)
+    let ox = (t / STRIDE_SECS * STEP_W as f32).floor() as i32;
+    let oy = ox * RISE / STEP_W;
+    cv.base.fill(rgb(0.10, 0.07, 0.04));
+    cv.crew.fill(false);
+    let base = &mut cv.base[..];
+
+    // --- Gold brick wall (32x16 bricks, staggered, 2px mortar, stepped bevels, moss) ---
     let golds = [
         rgb(0.80, 0.62, 0.26),
         rgb(0.72, 0.54, 0.21),
@@ -384,169 +641,228 @@ fn build_scene() -> Scene8 {
     ];
     let mortar = rgb(0.17, 0.11, 0.06);
     let moss = [rgb(0.24, 0.44, 0.15), rgb(0.36, 0.56, 0.19), rgb(0.48, 0.62, 0.22)];
+    // Bricks, moss and drips are placed in world coordinates (wx, wy) so they scroll with the steps.
+    // Their random choices use turn-local coordinates (rx, ry), so every turn looks the same.
     for y in 0..H as i32 {
-        let row = y / 8;
-        let off = if row % 2 == 0 { 0 } else { 8 };
+        let wy = y + oy;
+        let band = wy.div_euclid(TURN_H);
+        let ry = wy - band * TURN_H;
+        let row = wy / 16;
+        let rrow = ry / 16;
+        let off = if row % 2 == 0 { 0 } else { 16 };
         for x in 0..W as i32 {
-            let bx = (x + off) / 16;
-            let lx = (x + off) % 16;
-            let ly = y % 8;
-            if lx == 15 || ly == 7 {
-                put(&mut base, x, y, mortar);
+            let wx = x + ox;
+            let rx = wx - band * TURN_W;
+            let bx = (rx + off).div_euclid(32);
+            let lx = (wx + off) % 32;
+            let ly = wy % 16;
+            if lx >= 30 || ly >= 14 {
+                put(base, x, y, mortar);
                 continue;
             }
-            let h = hash2(bx, row);
+            let h = hash2(bx, rrow);
             let mut c = golds[(h % golds.len() as u32) as usize];
+            // Stepped bevel: bright top/left edge, a softer second line, dark bottom/right edge
             let shade = if ly == 0 || lx == 0 {
-                0.16
-            } else if ly == 6 || lx == 14 {
-                -0.18
-            } else if hash2(x, y) % 9 == 0 {
-                -0.08
+                0.22
+            } else if ly == 1 || lx == 1 {
+                0.09
+            } else if ly == 13 || lx == 29 {
+                -0.24
+            } else if ly == 12 || lx == 28 {
+                -0.10
             } else {
                 0.0
             };
             for ch in &mut c {
                 *ch = (*ch + shade * *ch).clamp(0.0, 1.0);
             }
-            // Mossy bricks: green creeping in from the top edge with a ragged boundary
+            // Mossy bricks: green creeping in from the top edge in 4px-wide lobes, light on top
+            // and darker along its lower edge
             if h % 100 < 14 {
-                let depth = 2 + (hash2(x, row) % 4) as i32;
+                let depth = 4 + 2 * (hash2(rx.div_euclid(4), rrow) % 4) as i32;
                 if ly < depth {
-                    c = moss[(hash2(x, y) % 3) as usize];
+                    c = if ly >= depth - 2 { moss[0] } else if ly <= 1 { moss[2] } else { moss[1] };
                 }
             }
-            put(&mut base, x, y, c);
+            put(base, x, y, c);
         }
     }
-    // Moss drips running down the wall
-    for k in 0..30 {
-        let h = hash2(k, 77);
-        let x = (h % W as u32) as i32;
-        let y0 = ((h / 7) % (H as u32 - 30)) as i32;
-        let len = 3 + (h % 11) as i32;
-        for dy in 0..len {
-            let c = if dy == len - 1 { moss[2] } else { moss[(dy % 2) as usize] };
-            put(&mut base, x, y0 + dy, c);
-        }
-    }
-    // Dark stone band across the top of the stairwell, with moss hanging off it
-    for y in 0..8 {
-        for x in 0..W as i32 {
-            let block = ((x / 10) + y / 4) % 2 == 0;
-            let c = if y == 7 {
-                OUTLINE
-            } else if block {
-                rgb(0.30, 0.22, 0.12)
-            } else {
-                rgb(0.24, 0.17, 0.09)
-            };
-            put(&mut base, x, y, c);
-        }
-    }
-    for k in 0..16 {
-        let h = hash2(k, 5);
-        let x = (h % W as u32) as i32;
-        let len = 2 + (h % 6) as i32;
-        for dy in 0..len {
-            put(&mut base, x, 8 + dy, moss[(k % 3) as usize]);
+    // Moss drips running down the wall, 2px wide: about one column pair in nine has one per turn
+    for x in 0..W as i32 {
+        let wx = x + ox;
+        for band in oy.div_euclid(TURN_H)..=(oy + H as i32).div_euclid(TURN_H) {
+            let rx = wx - band * TURN_W;
+            let pair = rx.div_euclid(2);
+            if hash2(pair, 77) % 9 != 0 {
+                continue;
+            }
+            let h = hash2(pair, 9001);
+            let len = 6 + 2 * (h % 11) as i32;
+            let y0 = band * TURN_H + ((h / 16) % (TURN_H as u32 - 28)) as i32 - oy;
+            let lit_side = rx.rem_euclid(2) == 0;
+            for dy in 0..len {
+                let c = if dy >= len - 2 { moss[2] } else if lit_side { moss[1] } else { moss[0] };
+                put(base, x, y0 + dy, c);
+            }
         }
     }
 
     // --- Stone steps descending to the right ---
+    let stone_hi = rgb(0.80, 0.70, 0.50);
     let stone_top = rgb(0.70, 0.60, 0.42);
     let stone_lip = rgb(0.56, 0.47, 0.33);
+    let stone_light = rgb(0.47, 0.39, 0.29);
     let stone = rgb(0.40, 0.33, 0.25);
     let stone_dark = rgb(0.28, 0.22, 0.16);
-    for i in 0..STEP_COUNT {
-        let x0 = X0 + i * STEP_W;
-        let top = step_top(i);
+    // Step `i` is a world step; the ones on screen start at the scroll position.
+    let first = ox.div_euclid(STEP_W);
+    for i in first..first + STEP_COUNT {
+        let x0 = X0 + i * STEP_W - ox;
+        let top = step_top(i) - oy;
         for x in x0..x0 + STEP_W {
+            let lx = x - x0;
             for y in top..H as i32 {
                 let ly = y - top;
+                // Blocks are 24x12 with 1px joints, staggered every other course
+                let by = (ly - 4).rem_euclid(12);
+                let jx = (lx + if (ly - 4).div_euclid(12) % 2 == 0 { 0 } else { 12 }) % 24;
                 let c = if ly == 0 {
+                    stone_hi
+                } else if ly <= 2 {
                     stone_top
-                } else if ly == 1 {
+                } else if ly == 3 {
                     stone_lip
-                } else if x == x0 + STEP_W - 1 || ly % 6 == 0 || ((x - x0) % 12 == 0 && ly % 12 < 6) {
+                } else if lx >= STEP_W - 2 || by == 0 || jx == 0 {
                     stone_dark
+                } else if by == 1 || jx == 1 {
+                    stone_light
                 } else {
                     stone
                 };
-                put(&mut base, x, y, c);
+                put(base, x, y, c);
             }
-            put(&mut base, x, top - 1, OUTLINE);
+            put(base, x, top - 1, OUTLINE);
         }
         // Moss tufts on some step edges
-        if hash2(i, 3) % 3 == 0 {
-            for x in x0 + 2..x0 + 6 {
-                put(&mut base, x, top - 1, moss[1]);
+        if hash2(i.rem_euclid(TURN_STEPS), 3) % 3 == 0 {
+            for x in x0 + 4..x0 + 12 {
+                put(base, x, top - 1, moss[1]);
+            }
+            for x in x0 + 6..x0 + 10 {
+                put(base, x, top - 2, moss[2]);
             }
         }
     }
 
     // --- Curved central pillar of the spiral at the right edge ---
+    // Its courses rise with the steps, and its vertical joints slide around the curve (bunching up
+    // toward the silhouette edge) as the crew circles it.
+    let turn = ox as f32 * 0.5;
+    // Arc length around the curve at each pillar column (the same for every row)
+    let arc: Vec<f32> = (0..W as i32 - PILLAR_X)
+        .map(|lx| PILLAR_R * (1.0 - lx as f32 / PILLAR_R).clamp(-1.0, 1.0).acos())
+        .collect();
     for y in 0..H as i32 {
+        let cy = y + oy * PILLAR_RISE / TURN_H;
+        let course = (cy / 12) % 2;
         for x in PILLAR_X..W as i32 {
             let lx = x - PILLAR_X;
-            let course = (y / 6) % 2;
-            let c = if lx == 0 {
+            let offset = turn + (course * 8) as f32;
+            let joint = lx > 0
+                && ((arc[lx as usize] + offset) / 16.0).floor() != ((arc[lx as usize - 1] + offset) / 16.0).floor();
+            let mut c = if lx == 0 {
                 OUTLINE
-            } else if y % 6 == 5 || (lx + course * 4) % 8 == 0 {
+            } else if cy % 12 == 11 || joint {
                 rgb(0.20, 0.14, 0.08)
-            } else if lx < 6 {
+            } else if lx < 4 {
+                rgb(0.72, 0.56, 0.25)
+            } else if lx < 12 {
                 rgb(0.62, 0.47, 0.20)
-            } else if lx < 16 {
+            } else if lx < 24 {
                 rgb(0.50, 0.37, 0.16)
+            } else if lx < 34 {
+                rgb(0.41, 0.30, 0.13)
             } else {
-                rgb(0.34, 0.25, 0.11)
+                rgb(0.32, 0.23, 0.10)
             };
-            put(&mut base, x, y, c);
+            // Light top edge on each course
+            if lx > 0 && cy % 12 == 0 && !joint {
+                for ch in &mut c {
+                    *ch = (*ch * 1.15).min(1.0);
+                }
+            }
+            put(base, x, y, c);
         }
     }
 
-    // --- Party on the steps, against the wall: Derek (top), Glenn, Nate, TJ, Stan in front ---
-    blit(&mut base, &DEREK, 5, derek_color);
-    blit(&mut base, &GLENN, 6, glenn_color);
-    blit(&mut base, &NATE, 7, nate_color);
-    blit(&mut base, &TJ, 8, tj_color);
-    let (stan_left, stan_top) = blit(&mut base, &STAN, 9, stan_color);
-
-    // Arm held out to the lantern hanging at Stan's side
-    for dx in 13..16 {
-        put(&mut base, stan_left + dx, stan_top + 15, SKIN);
+    // --- The crew walking down, against the wall: Derek (top), Glenn, Nate, TJ, Stan in front ---
+    // Each stays at its screen x while the steps slide left under it. `p` is how far across the
+    // current step it is: it steps down onto the step during the first 30% (feet start level with
+    // the step above), and its trailing leg swings up during the last 40%, alternating legs. The
+    // spacing is a little wider than a step, so each lands a beat after the one in front.
+    let mut stan = (0, 0);
+    let mut nate_head = (0, 0);
+    for (n, w) in CREW.iter().enumerate() {
+        let cx = step_center_x(STAN_STEP) - (CREW.len() - 1 - n) as i32 * CREW_SPACING;
+        let along = cx - X0 + ox;
+        let k = along.div_euclid(STEP_W);
+        let stride = along.rem_euclid(STEP_W) as f32 / STEP_W as f32;
+        // Settling finishes the step down (p reaches 0.3) and lowers the raised leg
+        let p = stride + (stride.max(0.3) - stride) * settle;
+        let feet = step_top(k) - oy - (RISE as f32 * (1.0 - smoothstep(0.0, 0.3, p))).round() as i32;
+        let lift = if settle >= 0.5 {
+            0
+        } else {
+            PX * if stride >= 0.6 { 2 } else if stride >= 0.5 { 1 } else { 0 }
+        };
+        let left = cx - 8 * PX;
+        let rows = if n == NATE_IDX {
+            // Once the walk stops there's ooze at Nate's feet; he picks at it during the pick-up
+            if settle > 0.0 {
+                draw_ooze(cv, left, feet);
+            }
+            nate_pose(nate_pickup)
+        } else {
+            None
+        };
+        let rows = rows.unwrap_or_else(|| w.rows.iter().map(|s| s.chars().collect()).collect());
+        stan = blit_walker(cv, &rows, w.color, left, feet, lift, k.rem_euclid(2) == 0);
+        if n == NATE_IDX {
+            // Head top without any crouch, so the bubble tail stays put
+            nate_head = (cx, feet - NATE.len() as i32 * PX);
+        }
     }
-    let lantern_origin = (stan_left + 15, stan_top + 15);
-    let light = (lantern_origin.0 as f32 + 2.5, lantern_origin.1 as f32 + 4.0);
-    Scene8 { base, lantern_origin, light }
+
+    // Arm held out to the lantern hanging at Stan's side (Stan is drawn last)
+    let (stan_left, stan_top) = stan;
+    for dx in 13..16 {
+        put_px(cv, stan_left + dx * PX, stan_top + 15 * PX, SKIN);
+    }
+    let lantern_origin = (stan_left + 15 * PX, stan_top + 15 * PX);
+    let light = (lantern_origin.0 as f32 + 2.5 * PX as f32, lantern_origin.1 as f32 + 4.0 * PX as f32);
+    Frame8 { lantern_origin, light, nate_head, bubble_tail: false }
 }
 
-/// 4x4 Bayer matrix for ordered dithering of the light bands.
-const BAYER: [[f32; 4]; 4] = [
-    [0.0, 8.0, 2.0, 10.0],
-    [12.0, 4.0, 14.0, 6.0],
-    [3.0, 11.0, 1.0, 9.0],
-    [15.0, 7.0, 13.0, 5.0],
-];
-
-/// Lights the still scene with the flickering lantern (banded, dithered falloff plus a warm halo)
-/// and writes RGBA8 pixels.
-fn render_frame(scene: &Scene8, t: f32, out: &mut [u8]) {
+/// Lights the composed frame with the flickering lantern (smooth falloff plus a warm halo) and
+/// writes RGBA8 pixels. The crew get a higher floor than the wall so they stand out from it.
+fn render_frame(cv: &Canvas, frame: &Frame8, t: f32, out: &mut [u8]) {
     let flicker = 1.0 + (t * 11.0).sin() * 0.05 + (t * 23.7).sin() * 0.035 + (t * 5.3).sin() * 0.04;
-    let radius = 118.0 * (0.97 + 0.03 * flicker);
-    let (lx, ly) = scene.light;
-    let levels = 6.0;
+    let radius = 236.0 * (0.97 + 0.03 * flicker);
+    let (lx, ly) = frame.light;
     for y in 0..H {
         for x in 0..W {
             let dx = x as f32 - lx;
             let dy = (y as f32 - ly) * 1.15;
             let d = (dx * dx + dy * dy).sqrt();
             let fall = (1.0 - d / radius).clamp(0.0, 1.0).powf(1.3);
-            let raw = 0.40 + 1.05 * fall * flicker;
-            let dither = BAYER[y % 4][x % 4] / 16.0 - 0.5;
-            let lit = ((raw * levels + dither).round() / levels).max(0.0);
+            let lit = if cv.crew[y * W + x] {
+                0.72 + 0.45 * fall * flicker
+            } else {
+                0.30 + 1.15 * fall * flicker
+            };
             let glow = fall.powi(3) * flicker;
-            let base = scene.base[y * W + x];
+            let base = cv.base[y * W + x];
             let warm = [1.0, 0.86 + 0.14 * (1.0 - fall), 0.62 + 0.38 * (1.0 - fall)];
             let i = (y * W + x) * 4;
             for ch in 0..3 {
@@ -559,7 +875,7 @@ fn render_frame(scene: &Scene8, t: f32, out: &mut [u8]) {
     }
     // Lantern itself: glowing glass and a flame that flickers between hot white and amber
     let hot = (t * 17.0).sin() > 0.0;
-    let (ox, oy) = scene.lantern_origin;
+    let (ox, oy) = frame.lantern_origin;
     for (sy, row) in LANTERN.iter().enumerate() {
         for (sx, ch) in row.chars().enumerate() {
             let c = match ch {
@@ -574,16 +890,52 @@ fn render_frame(scene: &Scene8, t: f32, out: &mut [u8]) {
                 }
                 _ => continue,
             };
-            let x = ox + sx as i32;
-            let y = oy + sy as i32;
-            if x < 0 || y < 0 || x as usize >= W || y as usize >= H {
-                continue;
-            }
-            let i = (y as usize * W + x as usize) * 4;
-            for k in 0..3 {
-                out[i + k] = (c[k].clamp(0.0, 1.0) * 255.0) as u8;
+            for py in 0..PX {
+                for px in 0..PX {
+                    let x = ox + sx as i32 * PX + px;
+                    let y = oy + sy as i32 * PX + py;
+                    if x < 0 || y < 0 || x as usize >= W || y as usize >= H {
+                        continue;
+                    }
+                    let i = (y as usize * W + x as usize) * 4;
+                    for k in 0..3 {
+                        out[i + k] = (c[k].clamp(0.0, 1.0) * 255.0) as u8;
+                    }
+                }
             }
         }
+    }
+    if frame.bubble_tail {
+        draw_bubble_tail(frame.nate_head, out);
+    }
+}
+
+/// Speech bubble tail: a white wedge with a 2px black outline, from just inside the bubble's
+/// bottom edge (the bubble covers its top) down to a point a little above the speaker's head.
+fn draw_bubble_tail(head: (i32, i32), out: &mut [u8]) {
+    let (ax, ay) = (head.0, head.1 - 6);
+    let by = (H as f32 * (BUBBLE_TOP + BUBBLE_H)).round() as i32 - 4;
+    let bx = ax - 12;
+    if ay <= by {
+        return;
+    }
+    let mut px = |x: i32, y: i32, v: u8| {
+        if x >= 0 && y >= 0 && (x as usize) < W && (y as usize) < H {
+            let i = (y as usize * W + x as usize) * 4;
+            out[i..i + 3].fill(v);
+        }
+    };
+    for y in by..=ay {
+        let f = (y - by) as f32 / (ay - by) as f32;
+        let cx = bx as f32 + (ax - bx) as f32 * f;
+        let half = 9.0 * (1.0 - f);
+        let (x0, x1) = ((cx - half).round() as i32, (cx + half).round() as i32);
+        for x in x0 - 2..=x1 + 2 {
+            px(x, y, if x < x0 || x > x1 { 20 } else { 250 });
+        }
+    }
+    for x in ax - 2..=ax + 2 {
+        px(x, ay + 1, 20);
     }
 }
 
@@ -594,26 +946,38 @@ pub struct SpiralIntroState {
     /// The stairwell scene is built and running.
     pub active: bool,
     t: f32,
-    line: usize,
-    line_t: f32,
+    /// Index into `BEATS`, whether it has started, and how long it has been running.
+    beat: usize,
+    beat_started: bool,
+    beat_t: f32,
+    /// Scene time when Nate's pick-up began.
+    pickup_at: Option<f32>,
     typed: f32,
     blip_cd: f32,
     fading: Option<f32>,
     image: Option<Handle<Image>>,
 }
 
-/// Still scene kept between frames (only the lighting is recomputed).
+/// Unlit pixel buffer, recomposed every frame.
 #[derive(Resource)]
-struct SpiralCanvas(Scene8);
+struct SpiralCanvas(Canvas);
 
 #[derive(Component)]
 struct SpiralEntity;
 
-#[derive(Component)]
-struct SpiralSpeakerText;
+/// The two dialogue boxes: the NES narrator box and Nate's speech bubble.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum SpiralBox {
+    Narrator,
+    Bubble,
+}
 
-#[derive(Component)]
-struct SpiralBodyText;
+/// Text inside the dialogue boxes.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum SpiralText {
+    NarratorBody,
+    BubbleBody,
+}
 
 #[derive(Component)]
 struct SpiralFade;
@@ -623,6 +987,7 @@ pub struct SpiralIntroPlugin;
 impl Plugin for SpiralIntroPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SpiralIntroState>()
+            .add_systems(OnEnter(GameState::PubPortalCutscene), stairwell_test_link)
             .add_systems(OnExit(GameState::PubPortalCutscene), cleanup_spiral_intro)
             .add_systems(
                 Update,
@@ -631,6 +996,13 @@ impl Plugin for SpiralIntroPlugin {
                     .run_if(in_state(GameState::PubPortalCutscene))
                     .run_if(sim_running),
             );
+    }
+}
+
+/// Test link: `?pub_portal=1&stairwell=1` skips the pub scene and plays the stairwell right away.
+fn stairwell_test_link(mut spiral: ResMut<SpiralIntroState>) {
+    if crate::audio::url_param("stairwell") == "1" {
+        spiral.requested = true;
     }
 }
 
@@ -644,15 +1016,18 @@ fn start_spiral_intro(
     }
     spiral.active = true;
     spiral.t = 0.0;
-    spiral.line = 0;
-    spiral.line_t = 0.0;
+    spiral.beat = 0;
+    spiral.beat_started = false;
+    spiral.beat_t = 0.0;
+    spiral.pickup_at = None;
     spiral.typed = 0.0;
     spiral.fading = None;
     stop_voice();
 
-    let scene = build_scene();
+    let mut canvas = Canvas::new();
+    let frame = compose(&mut canvas, 0.0, 0.0, None);
     let mut data = vec![0u8; W * H * 4];
-    render_frame(&scene, 0.0, &mut data);
+    render_frame(&canvas, &frame, 0.0, &mut data);
     let mut image = Image::new(
         Extent3d { width: W as u32, height: H as u32, depth_or_array_layers: 1 },
         TextureDimension::D2,
@@ -663,10 +1038,10 @@ fn start_spiral_intro(
     image.sampler = ImageSampler::nearest();
     let image = images.add(image);
     spiral.image = Some(image.clone());
-    commands.insert_resource(SpiralCanvas(scene));
+    commands.insert_resource(SpiralCanvas(canvas));
 
-    // --- UI: pixel screen (16:9, letterboxed), NES text box, fade ---
-    let (spk, _, _, _) = SPIRAL_LINES[0];
+    // --- UI: pixel screen (16:9, letterboxed) with Nate's speech bubble, NES narrator box, fade ---
+    // Both boxes start hidden; `update_spiral_intro` shows the one the current beat needs.
     commands
         .spawn((
             SpiralEntity,
@@ -690,13 +1065,48 @@ fn start_spiral_intro(
                     aspect_ratio: Some(W as f32 / H as f32),
                     ..default()
                 },
-            ));
+            ))
+            .with_children(|screen| {
+                // Speech bubble, placed on the pixel screen itself so its tail (drawn in the
+                // canvas) meets its bottom edge whatever the window shape
+                screen
+                    .spawn((
+                        SpiralBox::Bubble,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Percent(8.0),
+                            right: Val::Percent(8.0),
+                            top: Val::Percent(BUBBLE_TOP * 100.0),
+                            height: Val::Percent(BUBBLE_H * 100.0),
+                            padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)),
+                            border: UiRect::all(Val::Px(4.0)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb_u8(250, 250, 250)),
+                        BorderColor(Color::srgb_u8(20, 20, 20)),
+                        BorderRadius::all(Val::Px(14.0)),
+                        Visibility::Hidden,
+                    ))
+                    .with_children(|b| {
+                        b.spawn((
+                            SpiralText::BubbleBody,
+                            Text::new(""),
+                            TextFont { font_size: 20.0, ..default() },
+                            TextColor(Color::srgb(0.08, 0.06, 0.10)),
+                            TextLayout::new_with_justify(JustifyText::Center),
+                        ));
+                    });
+            });
             root.spawn((
+                SpiralBox::Narrator,
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Percent(4.0),
                     right: Val::Percent(4.0),
-                    bottom: Val::Percent(4.0),
+                    // Over the bare wall at the top, clear of the crew on the stairs below
+                    top: Val::Percent(4.0),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(6.0),
                     padding: UiRect::axes(Val::Px(18.0), Val::Px(14.0)),
@@ -706,16 +1116,16 @@ fn start_spiral_intro(
                 },
                 BackgroundColor(Color::srgb(0.02, 0.02, 0.06)),
                 BorderColor(Color::WHITE),
+                Visibility::Hidden,
             ))
             .with_children(|tb| {
                 tb.spawn((
-                    SpiralSpeakerText,
-                    Text::new(spk),
+                    Text::new("NARRATOR"),
                     TextFont { font_size: 15.0, ..default() },
                     TextColor(Color::srgb(1.0, 0.86, 0.30)),
                 ));
                 tb.spawn((
-                    SpiralBodyText,
+                    SpiralText::NarratorBody,
                     Text::new(""),
                     TextFont { font_size: 18.0, ..default() },
                     TextColor(Color::WHITE),
@@ -734,20 +1144,18 @@ fn start_spiral_intro(
         });
 
     play_chiptune_music();
-    let (_, line, voice, _) = SPIRAL_LINES[0];
-    speak_voice(line, voice);
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn update_spiral_intro(
     time: Res<Time>,
     mut stats: ResMut<crate::state::PlayerStats>,
     mut spiral: ResMut<SpiralIntroState>,
-    canvas: Option<Res<SpiralCanvas>>,
+    canvas: Option<ResMut<SpiralCanvas>>,
     mut images: ResMut<Assets<Image>>,
     mut next_state: SceneTransition,
-    mut spk_q: Query<&mut Text, (With<SpiralSpeakerText>, Without<SpiralBodyText>)>,
-    mut body_q: Query<&mut Text, (With<SpiralBodyText>, Without<SpiralSpeakerText>)>,
+    mut boxes: Query<(&mut Visibility, &SpiralBox)>,
+    mut texts: Query<(&mut Text, &SpiralText)>,
     mut fade_q: Query<&mut BackgroundColor, With<SpiralFade>>,
 ) {
     if !spiral.active {
@@ -755,7 +1163,6 @@ fn update_spiral_intro(
     }
     let dt = time.delta_secs().min(0.05);
     spiral.t += dt;
-    spiral.line_t += dt;
     let t = spiral.t;
 
     if crate::skip::skipping() {
@@ -765,48 +1172,77 @@ fn update_spiral_intro(
         return;
     }
 
-    // --- Flickering lantern light: relight the still scene into the image ---
-    if let (Some(canvas), Some(handle)) = (canvas.as_ref(), spiral.image.as_ref()) {
+    // --- Start the current beat: show its box (or none), speak its line ---
+    let beat = BEATS[spiral.beat];
+    if !spiral.beat_started && spiral.fading.is_none() {
+        spiral.beat_started = true;
+        spiral.beat_t = 0.0;
+        spiral.typed = 0.0;
+        let shown = match beat {
+            Beat::Narrate(..) => Some(SpiralBox::Narrator),
+            Beat::NateSays(..) => Some(SpiralBox::Bubble),
+            Beat::NatePickup => None,
+        };
+        for (mut vis, b) in &mut boxes {
+            *vis = if shown == Some(*b) { Visibility::Inherited } else { Visibility::Hidden };
+        }
+        for (mut text, _) in &mut texts {
+            text.0.clear();
+        }
+        match beat {
+            Beat::Narrate(line, _) => speak_voice(line, "narrator"),
+            Beat::NateSays(line, _) => speak_voice(line, "nate"),
+            Beat::NatePickup => spiral.pickup_at = Some(t),
+        }
+    }
+    spiral.beat_t += dt;
+
+    // --- Walk down the stairs for WALK_SECS, then stop; relight with the flickering lantern ---
+    if let (Some(mut canvas), Some(handle)) = (canvas, spiral.image.as_ref()) {
         if let Some(img) = images.get_mut(handle) {
-            render_frame(&canvas.0, t, &mut img.data);
+            let settle = smoothstep(WALK_SECS, WALK_SECS + SETTLE_SECS, t);
+            let pickup = spiral.pickup_at.map(|p| t - p);
+            let mut frame = compose(&mut canvas.0, t.min(WALK_SECS), settle, pickup);
+            frame.bubble_tail = matches!(beat, Beat::NateSays(..)) && spiral.fading.is_none();
+            render_frame(&canvas.0, &frame, t, &mut img.data);
         }
     }
 
-    // --- Typewriter text box with NES blips ---
-    let (_, line, _, min_t) = SPIRAL_LINES[spiral.line];
-    let total_chars = line.chars().count();
-    let before = spiral.typed as usize;
-    spiral.typed = (spiral.typed + TYPE_CPS * dt).min(total_chars as f32);
-    let shown = spiral.typed as usize;
-    if shown != before {
-        spiral.blip_cd -= dt;
-        let ch = line.chars().nth(shown.saturating_sub(1)).unwrap_or(' ');
-        if spiral.blip_cd <= 0.0 && !ch.is_whitespace() {
-            play_sfx("text_blip");
-            spiral.blip_cd = 0.06;
-        }
-        if let Ok(mut body) = body_q.get_single_mut() {
-            body.0 = line.chars().take(shown).collect();
-        }
-    }
-    let typed_done = shown >= total_chars;
-    if spiral.fading.is_none()
-        && typed_done
-        && spiral.line_t >= min_t
-        && (!is_voice_speaking() || spiral.line_t >= 18.0)
-    {
-        if spiral.line + 1 < SPIRAL_LINES.len() {
-            spiral.line += 1;
-            spiral.line_t = 0.0;
-            spiral.typed = 0.0;
-            let (spk, next_line, voice, _) = SPIRAL_LINES[spiral.line];
-            speak_voice(next_line, voice);
-            if let Ok(mut s) = spk_q.get_single_mut() {
-                s.0 = spk.to_string();
+    // --- Typewriter text with NES blips, then move on once the line has had its time ---
+    let done = match beat {
+        Beat::Narrate(line, min_t) | Beat::NateSays(line, min_t) => {
+            let target = if matches!(beat, Beat::NateSays(..)) {
+                SpiralText::BubbleBody
+            } else {
+                SpiralText::NarratorBody
+            };
+            let total_chars = line.chars().count();
+            let before = spiral.typed as usize;
+            spiral.typed = (spiral.typed + TYPE_CPS * dt).min(total_chars as f32);
+            let shown = spiral.typed as usize;
+            if shown != before {
+                spiral.blip_cd -= dt;
+                let ch = line.chars().nth(shown.saturating_sub(1)).unwrap_or(' ');
+                if spiral.blip_cd <= 0.0 && !ch.is_whitespace() {
+                    play_sfx("text_blip");
+                    spiral.blip_cd = 0.06;
+                }
+                for (mut text, which) in &mut texts {
+                    if *which == target {
+                        text.0 = line.chars().take(shown).collect();
+                    }
+                }
             }
-            if let Ok(mut body) = body_q.get_single_mut() {
-                body.0.clear();
-            }
+            shown >= total_chars
+                && spiral.beat_t >= min_t
+                && (!is_voice_speaking() || spiral.beat_t >= 18.0)
+        }
+        Beat::NatePickup => spiral.beat_t >= PICKUP_SECS,
+    };
+    if spiral.fading.is_none() && done {
+        if spiral.beat + 1 < BEATS.len() {
+            spiral.beat += 1;
+            spiral.beat_started = false;
         } else {
             spiral.fading = Some(0.0);
         }
@@ -819,8 +1255,8 @@ fn update_spiral_intro(
         }
         if f >= FADE_SECS {
             // The sage greets the crew at the bottom of the stairs (`casino_intro.rs`)
-        stats.casino_intro_pending = true;
-        next_state.set(GameState::CasinoPlay);
+            stats.casino_intro_pending = true;
+            next_state.set(GameState::CasinoPlay);
         }
     }
 }

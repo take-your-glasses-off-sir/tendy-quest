@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <a href="https://sircharlesxx.github.io/tendy-quest/">
+  <a href="https://take-your-glasses-off-sir.github.io/tendy-quest/">
     <img src="assets/readme/play_button.svg" alt="Play Tendy Quest in Your Browser" width="480" />
   </a>
 </p>
 
 <p align="center">
-  <a href="https://sircharlesxx.github.io/tendy-quest/"><img src="https://img.shields.io/badge/Play%20Live-GitHub%20Pages-f59e0b?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Play Live on GitHub Pages"/></a>
+  <a href="https://take-your-glasses-off-sir.github.io/tendy-quest/"><img src="https://img.shields.io/badge/Play%20Live-GitHub%20Pages-f59e0b?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Play Live on GitHub Pages"/></a>
   <img src="https://img.shields.io/badge/Rust-Bevy%200.15-ea580c?style=for-the-badge&logo=rust&logoColor=white" alt="Rust + Bevy 0.15"/>
   <img src="https://img.shields.io/badge/Target-WASM%20%2B%20WebGL2-6366f1?style=for-the-badge&logo=webassembly&logoColor=white" alt="WebAssembly + WebGL2"/>
   <img src="https://img.shields.io/badge/Assets-Blender%20PBR%203D-0d9488?style=for-the-badge&logo=blender&logoColor=white" alt="Blender PBR 3D Assets"/>
@@ -260,5 +260,5 @@ Tendy Quest runs in **full-game co-op multiplayer** across every playable level 
 
 <p align="center">
   <strong>Grab a golden tendy, gear up your inventory, descend the Pub 217 stairwell or leap into Craft World!</strong><br/>
-  <a href="https://sircharlesxx.github.io/tendy-quest/">Play Tendy Quest Live &rarr;</a>
+  <a href="https://take-your-glasses-off-sir.github.io/tendy-quest/">Play Tendy Quest Live &rarr;</a>
 </p>
